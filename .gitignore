@@ -1,0 +1,16 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Large local backend SQLite database (~193 MB, exceeds GitHub 100 MB limit).
+# Rebuild locally anytime with: npx tsx scripts/import-ecdict-full.ts
+# Extension offline dictionaries are synced under chrome-extension/data/ (~12 MB).
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.sqlite-journal

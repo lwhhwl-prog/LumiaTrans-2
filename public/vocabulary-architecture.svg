@@ -1,0 +1,351 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1044" width="1440" height="1044" role="img" aria-labelledby="title desc">
+  <title id="title">Lumina Translate v2.1.5 词库整体架构与运行规则</title>
+  <desc id="desc">展示 Lumina Translate v2.1.5 从离线数据源、无损压缩构建、扩展 ZIP 产物到 Chrome IndexedDB 运行时与四级查词规则的完整架构图。</desc>
+
+  <defs>
+    <style>
+      .sans { font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif; }
+      .mono { font-family: 'SF Mono', 'JetBrains Mono', 'Cascadia Code', ui-monospace, Menlo, monospace; }
+      .title { font-size: 24px; font-weight: 700; fill: #17231E; letter-spacing: -0.3px; }
+      .subtitle { font-size: 13px; font-weight: 500; fill: #52615A; }
+      .kpi-num { font-size: 18px; font-weight: 700; fill: #1E4D3B; }
+      .kpi-lbl { font-size: 11px; font-weight: 500; fill: #5C6B64; }
+      .sec-title { font-size: 14.5px; font-weight: 700; letter-spacing: 0.1px; }
+      .sec-badge { font-size: 11px; font-weight: 600; }
+      .card-title { font-size: 13.5px; font-weight: 700; fill: #192420; }
+      .card-file { font-size: 11.5px; font-weight: 600; }
+      .body { font-size: 12px; fill: #3E4C46; }
+      .muted { font-size: 11.2px; fill: #66756E; }
+      .step-num { font-size: 11px; font-weight: 700; fill: #FFFFFF; }
+      .rule-title { font-size: 13px; font-weight: 700; fill: #192420; }
+      .rule-body { font-size: 11.8px; fill: #43514B; }
+      .arrow-lbl { font-size: 10.5px; font-weight: 600; fill: #52615A; }
+    </style>
+
+    <!-- Subtle editorial dot pattern -->
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.85" fill="#DDD6C7" opacity="0.55" />
+    </pattern>
+
+    <!-- Soft warm card shadow -->
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#1E342A" flood-opacity="0.06" />
+    </filter>
+
+    <!-- Arrow markers -->
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#9A5B13" />
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#1E4D3B" />
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#2E546B" />
+    </marker>
+    <marker id="arrowPlum" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#7D3E4A" />
+    </marker>
+
+    <!-- Header accent gradient -->
+    <linearGradient id="headerBg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F3EFE6" />
+      <stop offset="100%" stop-color="#EEF4F0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas Base -->
+  <rect x="0" y="0" width="1440" height="1044" fill="#FAF8F4" />
+  <rect x="0" y="0" width="1440" height="1044" fill="url(#dotGrid)" />
+
+  <!-- Top Header Banner -->
+  <g filter="url(#cardShadow)">
+    <rect x="40" y="24" width="1360" height="82" rx="16" fill="url(#headerBg)" stroke="#DED7C8" stroke-width="1.2" />
+  </g>
+  <!-- Left emblem bar -->
+  <rect x="58" y="42" width="5" height="46" rx="2.5" fill="#1E4D3B" />
+  <text x="76" y="61" class="sans title">Lumina Translate v2.1.5 · 词库整体架构与运行规则</text>
+  <text x="76" y="84" class="sans subtitle">从源数据构建、无损压缩分片、Chrome 扩展交付到 IndexedDB 毫秒查词与跨词书 FSRS 记忆同步</text>
+
+  <!-- Header KPI Metrics -->
+  <g transform="translate(946, 39)">
+    <rect x="0" y="0" width="136" height="52" rx="10" fill="#FFFFFF" stroke="#D7E2DC" stroke-width="1" />
+    <text x="14" y="23" class="mono kpi-num">38,626</text>
+    <text x="14" y="41" class="sans kpi-lbl">基础词典 · 14 项字段</text>
+
+    <rect x="148" y="0" width="136" height="52" rx="10" fill="#FFFFFF" stroke="#D7E2DC" stroke-width="1" />
+    <text x="162" y="23" class="mono kpi-num">58,153</text>
+    <text x="162" y="41" class="sans kpi-lbl">词形映射 · 0 误差还原</text>
+
+    <rect x="296" y="0" width="140" height="52" rx="10" fill="#EDF5F1" stroke="#B7D3C6" stroke-width="1" />
+    <text x="310" y="23" class="mono kpi-num">4.93 MB</text>
+    <text x="310" y="41" class="sans kpi-lbl">ZIP 体积（原 9.19 MB）</text>
+  </g>
+
+  <!-- ====================================================================== -->
+  <!-- COLUMN 1: SOURCE & BUILD LAYER (x: 40..440, y: 126..556)               -->
+  <!-- ====================================================================== -->
+  <g filter="url(#cardShadow)">
+    <rect x="40" y="126" width="400" height="430" rx="16" fill="#FFFFFF" stroke="#CFDCE4" stroke-width="1.4" />
+  </g>
+  <path d="M 40 142 Q 40 126 56 126 L 424 126 Q 440 126 440 142 L 440 166 L 40 166 Z" fill="#EFF4F7" />
+  <line x1="40" y1="166" x2="440" y2="166" stroke="#D8E3EA" stroke-width="1" />
+  <text x="58" y="151" class="sans sec-title" fill="#224257">① 离线数据源与构建层</text>
+  <rect x="306" y="136" width="118" height="22" rx="6" fill="#DDE8EE" />
+  <text x="365" y="151" text-anchor="middle" class="sans sec-badge" fill="#224257">不打入扩展 ZIP</text>
+
+  <!-- Card 1A: SQLite -->
+  <rect x="58" y="182" width="364" height="92" rx="10" fill="#F8FAFB" stroke="#D3E0E8" stroke-width="1" />
+  <text x="72" y="203" class="mono card-file" fill="#224257">data/lumina-ecdict.sqlite</text>
+  <text x="274" y="203" class="sans muted">Web 预览端本地库</text>
+  <text x="72" y="224" class="sans body">· 存 38,608 词 / 58,153 词形，供服务端查词与刷卡</text>
+  <text x="72" y="243" class="sans body">· 兼作词库维护脚本的加工底座，删后可自动重建</text>
+  <text x="72" y="262" class="sans muted">· 与 Chrome 扩展完全解耦，插件运行时不访问此库</text>
+
+  <!-- Vertical arrow 1A -> 1B -->
+  <line x1="240" y1="274" x2="240" y2="298" stroke="#2E546B" stroke-width="1.5" marker-end="url(#arrowSlate)" />
+  <text x="248" y="290" class="mono arrow-lbl" font-size="10.5">export-extension-vocab.ts</text>
+
+  <!-- Card 1B: ecdict-core.json -->
+  <rect x="58" y="302" width="364" height="84" rx="10" fill="#FDF9F2" stroke="#E7D4B0" stroke-width="1" />
+  <text x="72" y="323" class="mono card-file" fill="#8C5210">chrome-extension/data/ecdict-core.json</text>
+  <text x="358" y="323" class="mono muted">10.6 MB</text>
+  <text x="72" y="344" class="sans body">· 38,626 词整库源文件（含音标/释义/词频/词源/例句）</text>
+  <text x="72" y="363" class="sans body">· 仅作构建输入与 SQLite 冷启动恢复源，已剔出 ZIP</text>
+  <text x="72" y="379" class="sans muted">· 避免与分片重复打包，直接减少 ZIP 体积 4.03 MB</text>
+
+  <!-- Vertical arrow 1B -> 1C -->
+  <line x1="240" y1="386" x2="240" y2="408" stroke="#9A5B13" stroke-width="1.5" marker-end="url(#arrowAmber)" />
+  <text x="250" y="401" class="mono arrow-lbl">build-dict-shards.ts</text>
+
+  <!-- Card 1C: Build Pipeline -->
+  <rect x="58" y="412" width="364" height="128" rx="10" fill="#FDF6EA" stroke="#DFC492" stroke-width="1.2" />
+  <text x="72" y="433" class="sans card-title" fill="#7D470C">无损瘦身构建流水线（4 项确定性变换）</text>
+  <text x="72" y="455" class="sans body">1. 词形去重：同分片 exchange[9] 自动推导，省 32,747 条</text>
+  <text x="72" y="475" class="sans body">2. 元组紧凑：同根词/例句转二元数组并裁剪尾部空位</text>
+  <text x="72" y="495" class="sans body">3. 分片预压：按首字母拆 27 片 + Gzip Level 9 压缩</text>
+  <text x="72" y="515" class="sans body">4. 词书索引：wordbooks 升级 v2 保序索引，省 50% 体积</text>
+  <text x="72" y="532" class="sans muted">   每轮构建自带 100% 往返一致校验，误差立即中止</text>
+
+  <!-- ====================================================================== -->
+  <!-- ARROW: COL 1 -> COL 2                                                  -->
+  <!-- ====================================================================== -->
+  <path d="M 440 472 L 460 472 L 460 338 L 474 338" fill="none" stroke="#9A5B13" stroke-width="2" marker-end="url(#arrowAmber)" />
+  <rect x="442" y="382" width="32" height="44" rx="5" fill="#FDF6EA" stroke="#E2C796" stroke-width="1" />
+  <text x="458" y="400" text-anchor="middle" class="sans arrow-lbl" fill="#8C5210">无损</text>
+  <text x="458" y="416" text-anchor="middle" class="sans arrow-lbl" fill="#8C5210">编译</text>
+
+  <!-- ====================================================================== -->
+  <!-- COLUMN 2: EXTENSION ZIP BUNDLE (x: 476..888, y: 126..556)              -->
+  <!-- ====================================================================== -->
+  <g filter="url(#cardShadow)">
+    <rect x="476" y="126" width="412" height="430" rx="16" fill="#FFFFFF" stroke="#C5DDD1" stroke-width="1.4" />
+  </g>
+  <path d="M 476 142 Q 476 126 492 126 L 872 126 Q 888 126 888 142 L 888 166 L 476 166 Z" fill="#EDF5F1" />
+  <line x1="476" y1="166" x2="888" y2="166" stroke="#CBE0D5" stroke-width="1" />
+  <text x="494" y="151" class="sans sec-title" fill="#1E4D3B">② 扩展交付产物（ZIP 核心词库）</text>
+  <rect x="760" y="136" width="112" height="22" rx="6" fill="#D5EAE0" />
+  <text x="816" y="151" text-anchor="middle" class="sans sec-badge" fill="#1E4D3B">随插件打包交付</text>
+
+  <!-- Card 2A: Gzip Shards -->
+  <rect x="494" y="182" width="376" height="148" rx="10" fill="#F6FBF8" stroke="#BFD8CB" stroke-width="1.2" />
+  <text x="508" y="204" class="mono card-file" fill="#1E4D3B">data/shards/a.json.gz ~ z.json.gz + other</text>
+  <rect x="794" y="190" width="64" height="20" rx="5" fill="#1E4D3B" />
+  <text x="826" y="204" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FFFFFF">3.93 MB</text>
+  <text x="508" y="226" class="sans body">· 共 27 个 Gzip 预压缩分片（原始 9.75 MB → 3.93 MB）</text>
+  <text x="508" y="246" class="sans body">· 每片含 words（紧凑 14 字段元组）+ lemmas（残差表）</text>
+  <text x="508" y="266" class="sans body">· 残差表仅保留 25,406 条非 exchange / 跨首字母变形</text>
+  <text x="508" y="286" class="sans body">· 如 went → go 存于 w 分片，单分片即可独立完成还原</text>
+  <text x="508" y="306" class="sans muted">· ZIP 打包时对 .gz 启用 STORE(0)，杜绝无效二次压缩</text>
+
+  <!-- Card 2B: Manifest -->
+  <rect x="494" y="344" width="376" height="68" rx="10" fill="#FAFCFB" stroke="#D2E2DA" stroke-width="1" />
+  <text x="508" y="365" class="mono card-file" fill="#1E4D3B">data/shards/manifest.json</text>
+  <text x="858" y="365" text-anchor="end" class="mono muted">lumina-shards-v3</text>
+  <text x="508" y="385" class="sans body">· 记录 27 片统计信息、encoding: gzip 与 dictHash</text>
+  <text x="508" y="403" class="sans muted">· 运行时比对 dictHash，仅词库更新时才触发增量重建</text>
+
+  <!-- Card 2C: Wordbooks v2 -->
+  <rect x="494" y="426" width="376" height="114" rx="10" fill="#F9FAF6" stroke="#D9DFCA" stroke-width="1.2" />
+  <text x="508" y="447" class="mono card-file" fill="#3D5224">data/wordbooks.json</text>
+  <rect x="794" y="433" width="64" height="20" rx="5" fill="#4A622D" />
+  <text x="826" y="447" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FFFFFF">693 KB</text>
+  <text x="508" y="469" class="sans body">· v2 保序索引格式：units[] + words[] + unitIdx[]</text>
+  <text x="508" y="489" class="sans body">· 11 本词书：K12 / 四六级 / 考研 / 托福 / 雅思 / GRE / 托业</text>
+  <text x="508" y="509" class="sans body">· 54,839 条词书映射（去重 16,519 词），100% 保留原序</text>
+  <text x="508" y="528" class="sans muted">· 体积较旧版 1,377 KB 减半，兼顾旧版格式向后兼容</text>
+
+  <!-- ====================================================================== -->
+  <!-- ARROWS: COL 2 -> COL 3 (Split into Cold-Start & Hydration)             -->
+  <!-- ====================================================================== -->
+  <path d="M 888 232 L 922 232" fill="none" stroke="#7D3E4A" stroke-width="2" marker-end="url(#arrowPlum)" />
+  <path d="M 888 380 L 922 380" fill="none" stroke="#1E4D3B" stroke-width="2" marker-end="url(#arrowGreen)" />
+
+  <!-- ====================================================================== -->
+  <!-- COLUMN 3: CHROME RUNTIME & INDEXEDDB (x: 924..1400, y: 126..556)       -->
+  <!-- ====================================================================== -->
+  <g filter="url(#cardShadow)">
+    <rect x="924" y="126" width="476" height="430" rx="16" fill="#FFFFFF" stroke="#C5DDD1" stroke-width="1.4" />
+  </g>
+  <path d="M 924 142 Q 924 126 940 126 L 1384 126 Q 1400 126 1400 142 L 1400 166 L 924 166 Z" fill="#EDF5F1" />
+  <line x1="924" y1="166" x2="1400" y2="166" stroke="#CBE0D5" stroke-width="1" />
+  <text x="942" y="151" class="sans sec-title" fill="#1E4D3B">③ Chrome 扩展运行时与 IndexedDB 层</text>
+  <rect x="1282" y="136" width="102" height="22" rx="6" fill="#D5EAE0" />
+  <text x="1333" y="151" text-anchor="middle" class="sans sec-badge" fill="#1E4D3B">100% 本地离线</text>
+
+  <!-- Card 3A: Cold-Start Path -->
+  <rect x="942" y="182" width="440" height="106" rx="10" fill="#FCF5F6" stroke="#E2C5CA" stroke-width="1.2" />
+  <rect x="956" y="193" width="60" height="20" rx="5" fill="#7D3E4A" />
+  <text x="986" y="207" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#FFFFFF">路径 A</text>
+  <text x="1024" y="207" class="sans card-title" fill="#682E39">冷启动毫秒兜底（IDB 灌库完成前）</text>
+  <text x="956" y="230" class="sans body">· 划词时按首字母仅读取 1 个 .json.gz（约 50~250 KB）</text>
+  <text x="956" y="250" class="sans body">· 原生 DecompressionStream('gzip') 零依赖解压并缓存内存</text>
+  <text x="956" y="270" class="sans body">· 实时展开 exchange 词形；跨字母变形（went→go）按需补读</text>
+
+  <!-- Card 3B: Streaming IDB Hydration -->
+  <rect x="942" y="302" width="440" height="148" rx="10" fill="#F4FAF7" stroke="#B6D3C5" stroke-width="1.2" />
+  <rect x="956" y="313" width="60" height="20" rx="5" fill="#1E4D3B" />
+  <text x="986" y="327" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#FFFFFF">路径 B</text>
+  <text x="1024" y="327" class="sans card-title" fill="#1E4D3B">后台流式灌库 → IndexedDB (lumina_db_v2)</text>
+  <text x="956" y="350" class="sans body">· 逐片流式解压写入，每批 3,000 条异步事务（峰值内存 ~2 MB）</text>
+
+  <!-- Mini store chips inside Card 3B -->
+  <rect x="956" y="362" width="200" height="34" rx="7" fill="#FFFFFF" stroke="#CBE0D5" stroke-width="1" />
+  <text x="966" y="378" class="mono" font-size="11" font-weight="700" fill="#1E4D3B">dict_words</text>
+  <text x="1044" y="378" class="sans" font-size="11" fill="#4E5D56">38,626 词 + sw 索引</text>
+  <text x="966" y="391" class="sans" font-size="10" fill="#708078">键：word · 含紧凑元组与核心字段</text>
+
+  <rect x="1166" y="362" width="202" height="34" rx="7" fill="#FFFFFF" stroke="#CBE0D5" stroke-width="1" />
+  <text x="1176" y="378" class="mono" font-size="11" font-weight="700" fill="#1E4D3B">dict_lemmas</text>
+  <text x="1260" y="378" class="sans" font-size="11" fill="#4E5D56">58,153 完整词形</text>
+  <text x="1176" y="391" class="sans" font-size="10" fill="#708078">键：inflected → canonical</text>
+
+  <rect x="956" y="404" width="200" height="34" rx="7" fill="#FFFFFF" stroke="#CBE0D5" stroke-width="1" />
+  <text x="966" y="420" class="mono" font-size="11" font-weight="700" fill="#1E4D3B">wordbook_items</text>
+  <text x="1072" y="420" class="sans" font-size="11" fill="#4E5D56">11 本预置词书</text>
+  <text x="966" y="433" class="sans" font-size="10" fill="#708078">更新时仅清预置，保护自定义词书</text>
+
+  <rect x="1166" y="404" width="202" height="34" rx="7" fill="#FFFFFF" stroke="#CBE0D5" stroke-width="1" />
+  <text x="1176" y="420" class="mono" font-size="11" font-weight="700" fill="#1E4D3B">word_memory</text>
+  <text x="1262" y="420" class="sans" font-size="11" fill="#4E5D56">跨词书 FSRS 状态</text>
+  <text x="1176" y="433" class="sans" font-size="10" fill="#708078">同步精简未掌握词集供网页划线</text>
+
+  <!-- Card 3C: Consumers -->
+  <rect x="942" y="464" width="440" height="76" rx="10" fill="#F8FAF9" stroke="#D3E0D9" stroke-width="1" />
+  <text x="956" y="485" class="sans card-title" fill="#1E4D3B">多界面统一消费（共享 lumina-core.js）</text>
+  <text x="956" y="506" class="sans body">· background.js：网页划词弹窗 / 右键查词 / 词根例句补全</text>
+  <text x="956" y="526" class="sans body">· offline-library.js：背词工作台优先 IDB 快照，未就绪则并发解压分片</text>
+
+  <!-- ====================================================================== -->
+  <!-- SECTION 4: LOOKUP PIPELINE & RUNTIME RULES (x: 40..1400, y: 580..1016) -->
+  <!-- ====================================================================== -->
+  <g filter="url(#cardShadow)">
+    <rect x="40" y="580" width="1360" height="436" rx="16" fill="#FFFFFF" stroke="#DDD6C7" stroke-width="1.4" />
+  </g>
+  <path d="M 40 596 Q 40 580 56 580 L 1384 580 Q 1400 580 1400 596 L 1400 620 L 40 620 Z" fill="#F5F1E8" />
+  <line x1="40" y1="620" x2="1400" y2="620" stroke="#E4DDD0" stroke-width="1" />
+  <text x="60" y="605" class="sans sec-title" fill="#2A332E">④ 四级查词决策链与核心运行规则</text>
+  <text x="1104" y="605" class="sans muted">任意英文划词均按以下顺序毫秒级命中，命中即短路返回</text>
+
+  <!-- 4-Step Lookup Pipeline -->
+  <!-- Step 1 -->
+  <rect x="64" y="638" width="296" height="92" rx="10" fill="#F4FAF7" stroke="#B7D3C6" stroke-width="1.2" />
+  <rect x="78" y="650" width="24" height="20" rx="5" fill="#1E4D3B" />
+  <text x="90" y="664" text-anchor="middle" class="mono step-num">1</text>
+  <text x="110" y="665" class="sans card-title">词条主键精确命中</text>
+  <text x="78" y="688" class="mono" font-size="11" fill="#1E4D3B">dict_words.get(lower)</text>
+  <text x="78" y="708" class="sans body">直接返回原形词条、音标、释义与所属词书</text>
+  <text x="78" y="722" class="sans muted">例：adventure → 直接命中（0 次还原）</text>
+
+  <line x1="360" y1="684" x2="398" y2="684" stroke="#1E4D3B" stroke-width="1.8" marker-end="url(#arrowGreen)" />
+  <text x="379" y="676" text-anchor="middle" class="sans arrow-lbl">未命中</text>
+
+  <!-- Step 2 -->
+  <rect x="402" y="638" width="296" height="92" rx="10" fill="#F4FAF7" stroke="#B7D3C6" stroke-width="1.2" />
+  <rect x="416" y="650" width="24" height="20" rx="5" fill="#1E4D3B" />
+  <text x="428" y="664" text-anchor="middle" class="mono step-num">2</text>
+  <text x="448" y="665" class="sans card-title">完整词形表精准还原</text>
+  <text x="416" y="688" class="mono" font-size="11" fill="#1E4D3B">dict_lemmas.get(lower) → canonical</text>
+  <text x="416" y="708" class="sans body">覆盖全部 58,153 变形与不规则动词/名词</text>
+  <text x="416" y="722" class="sans muted">例：went → go · children → child · ran → run</text>
+
+  <line x1="698" y1="684" x2="736" y2="684" stroke="#1E4D3B" stroke-width="1.8" marker-end="url(#arrowGreen)" />
+  <text x="717" y="676" text-anchor="middle" class="sans arrow-lbl">未命中</text>
+
+  <!-- Step 3 -->
+  <rect x="740" y="638" width="296" height="92" rx="10" fill="#FDF9F2" stroke="#E4CEAA" stroke-width="1.2" />
+  <rect x="754" y="650" width="24" height="20" rx="5" fill="#9A5B13" />
+  <text x="766" y="664" text-anchor="middle" class="mono step-num">3</text>
+  <text x="786" y="665" class="sans card-title">英文形态规则兜底</text>
+  <text x="754" y="688" class="mono" font-size="11" fill="#8C5210">generateLemmaCandidates(lower)</text>
+  <text x="754" y="708" class="sans body">按词尾剥离 -ed / -ing / -ies / -s 试探查询</text>
+  <text x="754" y="722" class="sans muted">例：未收录派生变形仍可回落至词干原形</text>
+
+  <line x1="1036" y1="684" x2="1074" y2="684" stroke="#9A5B13" stroke-width="1.8" marker-end="url(#arrowAmber)" />
+  <text x="1055" y="676" text-anchor="middle" class="sans arrow-lbl">未命中</text>
+
+  <!-- Step 4 -->
+  <rect x="1078" y="638" width="296" height="92" rx="10" fill="#F4F7FA" stroke="#C5D5E0" stroke-width="1.2" />
+  <rect x="1092" y="650" width="24" height="20" rx="5" fill="#2E546B" />
+  <text x="1104" y="664" text-anchor="middle" class="mono step-num">4</text>
+  <text x="1124" y="665" class="sans card-title">去符号规范索引匹配</text>
+  <text x="1092" y="688" class="mono" font-size="11" fill="#224257">dict_words.index('sw').get(sw)</text>
+  <text x="1092" y="708" class="sans body">忽略连字符、撇号与空格差异进行兜底匹配</text>
+  <text x="1092" y="722" class="sans muted">例：well-being ↔ wellbeing · e-mail ↔ email</text>
+
+  <!-- Subtle divider between Lookup Chain and 4 Rule Cards -->
+  <line x1="64" y1="748" x2="1374" y2="748" stroke="#EAE4D8" stroke-width="1" stroke-dasharray="4 4" />
+
+  <!-- 4 Operational Guarantee Rule Cards -->
+  <!-- Rule 1 -->
+  <rect x="64" y="766" width="314" height="226" rx="12" fill="#FAF9F5" stroke="#E2DCD0" stroke-width="1.1" />
+  <rect x="80" y="782" width="76" height="22" rx="6" fill="#E3EFE9" />
+  <text x="118" y="797" text-anchor="middle" class="sans sec-badge" fill="#1E4D3B">运行规则 01</text>
+  <text x="80" y="826" class="sans rule-title">哈希驱动增量更新与数据保护</text>
+  <text x="80" y="850" class="sans rule-body">· 启动对比 manifest.json 的 dictHash 与</text>
+  <text x="80" y="869" class="sans rule-body">  IDB 内 dict_version_hash；一致则零 I/O 跳过。</text>
+  <text x="80" y="894" class="sans rule-body">· 版本升级需重建预置词库时，仅精准删除</text>
+  <text x="80" y="913" class="sans rule-body">  预置词书范围条目，严格保留用户自建词书</text>
+  <text x="80" y="932" class="sans rule-body">  与全部 word_memory 学习记录。</text>
+  <text x="80" y="962" class="sans muted">保障：升级不丢进度，日常重启 0 卡顿</text>
+
+  <!-- Rule 2 -->
+  <rect x="396" y="766" width="314" height="226" rx="12" fill="#FAF9F5" stroke="#E2DCD0" stroke-width="1.1" />
+  <rect x="412" y="782" width="76" height="22" rx="6" fill="#F7EAD4" />
+  <text x="450" y="797" text-anchor="middle" class="sans sec-badge" fill="#8C5210">运行规则 02</text>
+  <text x="412" y="826" class="sans rule-title">100% 无损词形去重与还原机制</text>
+  <text x="412" y="850" class="sans rule-body">· 构建期与运行时复用同一套函数</text>
+  <text x="412" y="869" class="mono" font-size="11.2" fill="#8C5210">  expandExchangeLemmas()</text>
+  <text x="412" y="894" class="sans rule-body">· 仅省略“同首字母分片可由 exchange[9]</text>
+  <text x="412" y="913" class="sans rule-body">  精确推导”的 32,747 条；所有冲突覆盖项与</text>
+  <text x="412" y="932" class="sans rule-body">  跨首字母变形（went→go）全留在残差表。</text>
+  <text x="412" y="962" class="sans muted">保障：58,153 条词形 0 误差完全重构</text>
+
+  <!-- Rule 3 -->
+  <rect x="728" y="766" width="314" height="226" rx="12" fill="#FAF9F5" stroke="#E2DCD0" stroke-width="1.1" />
+  <rect x="744" y="782" width="76" height="22" rx="6" fill="#E3EDF3" />
+  <text x="782" y="797" text-anchor="middle" class="sans sec-badge" fill="#224257">运行规则 03</text>
+  <text x="744" y="826" class="sans rule-title">跨词书统一 FSRS 记忆与轻量划线</text>
+  <text x="744" y="850" class="sans rule-body">· 个人生词本与 11 本考试词书共用同一张</text>
+  <text x="744" y="869" class="sans rule-body">  word_memory 表（按原形词做唯一主键）。</text>
+  <text x="744" y="894" class="sans rule-body">· 在托福里标记“已掌握”，雅思/GRE 自动同</text>
+  <text x="744" y="913" class="sans rule-body">  步熟词状态；网页划线仅同步未掌握词集</text>
+  <text x="744" y="932" class="sans rule-body">  luminaHighlightSet，彻底消除存储广播风暴。</text>
+  <text x="744" y="962" class="sans muted">保障：跨词书不重复背词，SPA 零 DOM 破坏</text>
+
+  <!-- Rule 4 -->
+  <rect x="1060" y="766" width="314" height="226" rx="12" fill="#FAF9F5" stroke="#E2DCD0" stroke-width="1.1" />
+  <rect x="1076" y="782" width="76" height="22" rx="6" fill="#F3E3E6" />
+  <text x="1114" y="797" text-anchor="middle" class="sans sec-badge" fill="#7D3E4A">运行规则 04</text>
+  <text x="1076" y="826" class="sans rule-title">双端解耦、格式兼容与体积红线</text>
+  <text x="1076" y="850" class="sans rule-body">· Chrome 扩展全量只读 shards/*.json.gz 与</text>
+  <text x="1076" y="869" class="sans rule-body">  wordbooks.json，不依赖整库或 SQLite。</text>
+  <text x="1076" y="894" class="sans rule-body">· 读取端同时兼容新旧两代格式（v1/v2 词书、</text>
+  <text x="1076" y="913" class="sans rule-body">  元组/对象同根词例句、.gz/.json 分片）。</text>
+  <text x="1076" y="932" class="sans rule-body">· 服务端与本地打包统一过滤冗余文件。</text>
+  <text x="1076" y="962" class="sans muted">成果：ZIP 4.93 MB（-46%），解压 7.30 MB</text>
+
+  <!-- Footer Signature -->
+  <text x="40" y="1034" class="sans muted">Lumina Translate v2.1.5 · 离线词库架构说明图（文件位置：public/vocabulary-architecture.svg）</text>
+  <text x="1400" y="1034" text-anchor="end" class="mono muted">38,626 words · 58,153 lemmas · 11 wordbooks · 54,839 mappings · 100% lossless</text>
+</svg>

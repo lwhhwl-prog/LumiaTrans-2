@@ -1,0 +1,203 @@
+{
+  "schemaVersion": "lumina-shards-v3",
+  "version": "2.1.10",
+  "encoding": "gzip",
+  "dictHash": "76ddab0b8f4cda8c",
+  "totalWords": 38626,
+  "totalLemmas": 58153,
+  "residualLemmas": 25406,
+  "shardCount": 27,
+  "totalRawBytes": 10219314,
+  "totalGzBytes": 4119682,
+  "shards": {
+    "a": {
+      "file": "a.json.gz",
+      "words": 2395,
+      "residualLemmas": 1330,
+      "rawBytes": 656295,
+      "gzBytes": 265054
+    },
+    "b": {
+      "file": "b.json.gz",
+      "words": 2259,
+      "residualLemmas": 1655,
+      "rawBytes": 542499,
+      "gzBytes": 224597
+    },
+    "c": {
+      "file": "c.json.gz",
+      "words": 3610,
+      "residualLemmas": 2441,
+      "rawBytes": 1023778,
+      "gzBytes": 405852
+    },
+    "d": {
+      "file": "d.json.gz",
+      "words": 2289,
+      "residualLemmas": 1534,
+      "rawBytes": 616336,
+      "gzBytes": 242380
+    },
+    "e": {
+      "file": "e.json.gz",
+      "words": 1577,
+      "residualLemmas": 833,
+      "rawBytes": 433814,
+      "gzBytes": 173677
+    },
+    "f": {
+      "file": "f.json.gz",
+      "words": 1648,
+      "residualLemmas": 1107,
+      "rawBytes": 441690,
+      "gzBytes": 177995
+    },
+    "g": {
+      "file": "g.json.gz",
+      "words": 1306,
+      "residualLemmas": 861,
+      "rawBytes": 313996,
+      "gzBytes": 130707
+    },
+    "h": {
+      "file": "h.json.gz",
+      "words": 1582,
+      "residualLemmas": 988,
+      "rawBytes": 371209,
+      "gzBytes": 152772
+    },
+    "i": {
+      "file": "i.json.gz",
+      "words": 1663,
+      "residualLemmas": 711,
+      "rawBytes": 465214,
+      "gzBytes": 178351
+    },
+    "j": {
+      "file": "j.json.gz",
+      "words": 418,
+      "residualLemmas": 203,
+      "rawBytes": 90107,
+      "gzBytes": 38116
+    },
+    "k": {
+      "file": "k.json.gz",
+      "words": 376,
+      "residualLemmas": 283,
+      "rawBytes": 74948,
+      "gzBytes": 32151
+    },
+    "l": {
+      "file": "l.json.gz",
+      "words": 1350,
+      "residualLemmas": 824,
+      "rawBytes": 329358,
+      "gzBytes": 137698
+    },
+    "m": {
+      "file": "m.json.gz",
+      "words": 2263,
+      "residualLemmas": 1376,
+      "rawBytes": 558079,
+      "gzBytes": 224872
+    },
+    "n": {
+      "file": "n.json.gz",
+      "words": 864,
+      "residualLemmas": 577,
+      "rawBytes": 201352,
+      "gzBytes": 80809
+    },
+    "o": {
+      "file": "o.json.gz",
+      "words": 959,
+      "residualLemmas": 959,
+      "rawBytes": 258188,
+      "gzBytes": 103020
+    },
+    "p": {
+      "file": "p.json.gz",
+      "words": 2900,
+      "residualLemmas": 1885,
+      "rawBytes": 830479,
+      "gzBytes": 333222
+    },
+    "q": {
+      "file": "q.json.gz",
+      "words": 160,
+      "residualLemmas": 103,
+      "rawBytes": 45920,
+      "gzBytes": 20230
+    },
+    "r": {
+      "file": "r.json.gz",
+      "words": 2063,
+      "residualLemmas": 1909,
+      "rawBytes": 611445,
+      "gzBytes": 239659
+    },
+    "s": {
+      "file": "s.json.gz",
+      "words": 4150,
+      "residualLemmas": 2752,
+      "rawBytes": 1167442,
+      "gzBytes": 472794
+    },
+    "t": {
+      "file": "t.json.gz",
+      "words": 1836,
+      "residualLemmas": 1273,
+      "rawBytes": 500483,
+      "gzBytes": 204192
+    },
+    "u": {
+      "file": "u.json.gz",
+      "words": 1036,
+      "residualLemmas": 570,
+      "rawBytes": 218984,
+      "gzBytes": 85265
+    },
+    "v": {
+      "file": "v.json.gz",
+      "words": 604,
+      "residualLemmas": 335,
+      "rawBytes": 162959,
+      "gzBytes": 67549
+    },
+    "w": {
+      "file": "w.json.gz",
+      "words": 1086,
+      "residualLemmas": 748,
+      "rawBytes": 254388,
+      "gzBytes": 104465
+    },
+    "x": {
+      "file": "x.json.gz",
+      "words": 21,
+      "residualLemmas": 16,
+      "rawBytes": 4075,
+      "gzBytes": 1995
+    },
+    "y": {
+      "file": "y.json.gz",
+      "words": 139,
+      "residualLemmas": 77,
+      "rawBytes": 29521,
+      "gzBytes": 13955
+    },
+    "z": {
+      "file": "z.json.gz",
+      "words": 72,
+      "residualLemmas": 56,
+      "rawBytes": 16689,
+      "gzBytes": 8223
+    },
+    "other": {
+      "file": "other.json.gz",
+      "words": 0,
+      "residualLemmas": 0,
+      "rawBytes": 66,
+      "gzBytes": 82
+    }
+  }
+}
