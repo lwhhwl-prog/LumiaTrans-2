@@ -394,6 +394,10 @@
   let cachedPdfjs = null;
   async function loadPdfJs() {
     if (cachedPdfjs) return cachedPdfjs;
+    if (global.__LUMINA_PDFJS_OVERRIDE__) {
+      cachedPdfjs = global.__LUMINA_PDFJS_OVERRIDE__;
+      return cachedPdfjs;
+    }
     const modUrl = typeof chrome !== 'undefined' && chrome.runtime?.getURL
       ? chrome.runtime.getURL('vendor/pdf.min.mjs')
       : './vendor/pdf.min.mjs';
@@ -401,21 +405,70 @@
       ? chrome.runtime.getURL('vendor/pdf.worker.min.mjs')
       : './vendor/pdf.worker.min.mjs';
     const pdfjs = await import(modUrl);
-    pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+    if (pdfjs?.GlobalWorkerOptions) {
+      pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+    }
     cachedPdfjs = pdfjs;
     return pdfjs;
   }
 
-  async function parsePdfBuffer(buffer, fileName, onProgress) {
-    const pdfjs = await loadPdfJs();
-    const pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer) }).promise;
-    const totalPages = pdf.numPages;
+  function buildPdfDocumentOptions(pdfjs, buffer, extra) {
+    const hasChromeRuntime = typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function';
+    const opts = {
+      // Always clone into an independent ArrayBuffer because PDF.js transfers `data.buffer`
+      // to its Web Worker, detaching the passed buffer.
+      data: new Uint8Array(buffer.slice(0)),
+      useSystemFonts: true,
+      disableFontFace: Boolean(extra && extra.disableFontFace),
+      verbosity: pdfjs?.VerbosityLevel?.ERRORS ?? 0
+    };
+    if (hasChromeRuntime) {
+      opts.cMapUrl = chrome.runtime.getURL('vendor/pdfjs/cmaps/');
+      opts.cMapPacked = true;
+      opts.standardFontDataUrl = chrome.runtime.getURL('vendor/pdfjs/standard_fonts/');
+    }
+    return opts;
+  }
 
-    const blocks = [];
-    const allHeights = [];
-    const pageLinesList = [];
-    const layoutPages = [];
-    const hasCoreLayout = Boolean(global.LuminaCore?.pdfLayout?.layoutPdfPagesToBlocks);
+  function normalizePdfParseError(err) {
+    const name = err && typeof err === 'object' ? String(err.name || '') : '';
+    const msg = err && typeof err === 'object' && 'message' in err ? String(err.message || '') : String(err || '');
+    if (name === 'PasswordException' || /password/i.test(msg)) {
+      return new Error('该 PDF 已加密受密码保护，请先解除密码后再导入。');
+    }
+    if (name === 'InvalidPDFException' || /invalid pdf/i.test(msg)) {
+      return new Error('无法识别该 PDF 文件，文件可能已损坏或并非标准 PDF 格式。');
+    }
+    if (name === 'MissingPDFException') {
+      return new Error('PDF 文件读取失败或内容为空，请重新选择文件。');
+    }
+    if (/[\u4e00-\u9fff]/.test(msg)) {
+      return err instanceof Error ? err : new Error(msg);
+    }
+    return new Error(msg ? `PDF 解析失败：${msg}` : 'PDF 文档解析失败，请检查文件是否完整。');
+  }
+
+  async function parsePdfBuffer(buffer, fileName, onProgress) {
+    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
+      throw new Error('PDF 文件内容为空或无法读取，请重新选择有效的 .pdf 文件。');
+    }
+
+    // Clone upfront BEFORE pdfjs transfers data to its Worker (which detaches the passed ArrayBuffer).
+    const originalByteLength = buffer.byteLength;
+    const sourceBufferCopy = buffer.slice(0);
+
+    const pdfjs = await loadPdfJs();
+    let loadingTask = null;
+    try {
+      loadingTask = pdfjs.getDocument(buildPdfDocumentOptions(pdfjs, sourceBufferCopy, { disableFontFace: true }));
+      const pdf = await loadingTask.promise;
+      const totalPages = pdf.numPages;
+
+      const blocks = [];
+      const allHeights = [];
+      const pageLinesList = [];
+      const layoutPages = [];
+      const hasCoreLayout = Boolean(global.LuminaCore?.pdfLayout?.layoutPdfPagesToBlocks);
 
     for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
       if (typeof onProgress === 'function') onProgress(pageNum, totalPages);
@@ -540,18 +593,25 @@
     const fullText = paragraphs.map((p) => p.text).join('\n');
     const sentenceCount = paragraphs.reduce((sum, p) => sum + p.sentences.length, 0);
 
-    return {
-      id: computeDocumentHash(fileName, fullText, fullText.length),
-      fileName,
-      format: 'pdf',
-      fileSize: buffer.byteLength,
-      pageCount: totalPages,
-      charCount: fullText.length,
-      sentenceCount,
-      paragraphs,
-      detectedLang: detectDocumentLanguage(fullText),
-      sourceBuffer: buffer.slice(0)
-    };
+      return {
+        id: computeDocumentHash(fileName, fullText, fullText.length),
+        fileName,
+        format: 'pdf',
+        fileSize: originalByteLength,
+        pageCount: totalPages,
+        charCount: fullText.length,
+        sentenceCount,
+        paragraphs,
+        detectedLang: detectDocumentLanguage(fullText),
+        sourceBuffer: sourceBufferCopy
+      };
+    } catch (err) {
+      throw normalizePdfParseError(err);
+    } finally {
+      if (loadingTask && typeof loadingTask.destroy === 'function') {
+        await loadingTask.destroy().catch(() => {});
+      }
+    }
   }
 
   async function parseBuffer(buffer, fileName, mimeType, onProgress) {
@@ -671,6 +731,7 @@
     parseDocxBuffer,
     parsePdfBuffer,
     loadPdfJs,
+    buildPdfDocumentOptions,
     splitIntoSentences,
     detectDocumentLanguage,
     computeDocumentHash,

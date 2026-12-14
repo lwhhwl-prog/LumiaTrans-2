@@ -1,14 +1,71 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import { SelectionStage } from './components/SelectionStage';
 import { CrystalPopover, type PopoverAnchor } from './components/CrystalPopover';
 import type { ReaderVocabSavePayload } from './components/DocumentReader';
 import { ElasticPillIndicator, useElasticPill } from './components/GlassMotionPrimitives';
 
-const preloadDocumentReader = () => import('./components/DocumentReader');
-const preloadVocabStudio = () => import('./components/VocabStudio');
-const preloadConfigStudio = () => import('./components/ConfigStudio');
-const preloadExtensionInspector = () => import('./components/ExtensionInspector');
+async function importWithRetry<T>(importer: () => Promise<T>, retries = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await importer();
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+
+class LazySectionErrorBoundary extends Component<
+  { sectionId: string; children: ReactNode },
+  { hasError: boolean; retryKey: number }
+> {
+  state = { hasError: false, retryKey: 0 };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch() {
+    // Handled gracefully by inline retry fallback
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <section
+          id={this.props.sectionId}
+          className="py-16 border-t border-slate-900/[0.06] dark:border-white/[0.08]"
+        >
+          <div className="mx-auto max-w-[1160px] px-6 lg:px-8">
+            <div className="crystal-panel rounded-[24px] p-6 flex flex-wrap items-center justify-between gap-4">
+              <div className="text-sm text-slate-600 dark:text-slate-300">
+                该模块加载时遇到短暂网络波动，点击重试即可恢复。
+              </div>
+              <button
+                type="button"
+                onClick={() => this.setState((s) => ({ hasError: false, retryKey: s.retryKey + 1 }))}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-[#0071e3] text-white hover:bg-[#0062c4] transition-colors cursor-pointer"
+              >
+                重新加载模块
+              </button>
+            </div>
+          </div>
+        </section>
+      );
+    }
+    return <div key={this.state.retryKey}>{this.props.children}</div>;
+  }
+}
+
+const preloadDocumentReader = () => importWithRetry(() => import('./components/DocumentReader'));
+const preloadVocabStudio = () => importWithRetry(() => import('./components/VocabStudio'));
+const preloadConfigStudio = () => importWithRetry(() => import('./components/ConfigStudio'));
+const preloadExtensionInspector = () => importWithRetry(() => import('./components/ExtensionInspector'));
 
 const DocumentReader = lazy(() =>
   preloadDocumentReader().then((m) => ({ default: m.DocumentReader })),
@@ -46,6 +103,14 @@ import {
   saveEtymologyExpandedPref,
   subscribeEtymologyExpandedPref,
 } from './lib/wordLookup';
+import {
+  createLookupHistory,
+  getLookupHistoryMeta,
+  pushLookupHistory,
+  stepLookupHistory,
+  updateLookupHistorySnapshot,
+  type LookupHistoryState,
+} from './shared/lookupHistory';
 import {
   getCachedTtsAudio,
   getDictUserOverlay,
@@ -384,13 +449,25 @@ export default function App() {
   const translateSeqRef = useRef<number>(0);
   const clientTranslateCache = useRef<Map<string, ClientTranslateCacheEntry>>(new Map());
 
-  // Single-word dual phonetics + persisted zero-token collapsible etymology + cognate trail
+  // Single-word dual phonetics + persisted zero-token collapsible etymology + browser-style lookup history
   const [wordInsights, setWordInsights] = useState<WordInsightsResult | null>(null);
   const [etymologyExpanded, setEtymologyExpanded] = useState<boolean>(() => loadEtymologyExpandedPref());
   const etymologyExpandedRef = useRef<boolean>(etymologyExpanded);
   const [etymologyLoading, setEtymologyLoading] = useState(false);
-  const [wordTrail, setWordTrail] = useState<string[]>([]);
-  const wordTrailRef = useRef<string[]>(wordTrail);
+  interface PopoverHistorySnapshot {
+    sourceText: string;
+    translatedText: string;
+    sourceLang: string;
+    targetLang: string;
+    provider: ProviderId;
+    fallbackNotice: string | null;
+    wordInsights: WordInsightsResult | null;
+  }
+  const [lookupHistory, setLookupHistory] = useState<LookupHistoryState<PopoverHistorySnapshot>>(() =>
+    createLookupHistory<PopoverHistorySnapshot>(25),
+  );
+  const lookupHistoryRef = useRef<LookupHistoryState<PopoverHistorySnapshot>>(lookupHistory);
+  const sourceTextRef = useRef<string>(sourceText);
   const insightsAbortRef = useRef<AbortController | null>(null);
   const insightsSeqRef = useRef<number>(0);
   const clientInsightsCache = useRef<Map<string, WordInsightsResult>>(new Map());
@@ -762,8 +839,29 @@ export default function App() {
   }, [sourceText, translatedText, wordInsights]);
 
   useEffect(() => {
-    wordTrailRef.current = wordTrail;
-  }, [wordTrail]);
+    lookupHistoryRef.current = lookupHistory;
+  }, [lookupHistory]);
+
+  useEffect(() => {
+    sourceTextRef.current = sourceText;
+  }, [sourceText]);
+
+  const commitLookupHistoryPush = useCallback((text: string, snapshot: PopoverHistorySnapshot) => {
+    const next = pushLookupHistory(lookupHistoryRef.current, text, snapshot);
+    lookupHistoryRef.current = next;
+    setLookupHistory(next);
+  }, []);
+
+  const patchActiveLookupHistory = useCallback(
+    (text: string, updater: (prev: PopoverHistorySnapshot) => PopoverHistorySnapshot) => {
+      const next = updateLookupHistorySnapshot(lookupHistoryRef.current, text, updater);
+      if (next !== lookupHistoryRef.current) {
+        lookupHistoryRef.current = next;
+        setLookupHistory(next);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     etymologyExpandedRef.current = etymologyExpanded;
@@ -817,9 +915,9 @@ export default function App() {
   // Idle prefetch lower lazy sections so scrolling feels instantaneous with zero skeleton flash
   useEffect(() => {
     const prefetch = () => {
-      void preloadDocumentReader();
-      void preloadConfigStudio();
-      void preloadExtensionInspector();
+      preloadDocumentReader().catch(() => {});
+      preloadConfigStudio().catch(() => {});
+      preloadExtensionInspector().catch(() => {});
     };
     const ric = typeof window !== 'undefined' ? window.requestIdleCallback : undefined;
     const cic = typeof window !== 'undefined' ? window.cancelIdleCallback : undefined;
@@ -1045,6 +1143,7 @@ export default function App() {
         clientInsightsCache.current.delete(key);
         clientInsightsCache.current.set(key, cached);
         setWordInsights(cached);
+        patchActiveLookupHistory(sourceTextRef.current, (prev) => ({ ...prev, wordInsights: cached }));
         setEtymologyLoading(false);
         return;
       }
@@ -1164,6 +1263,7 @@ export default function App() {
           }
         }
         setWordInsights(mergedData);
+        patchActiveLookupHistory(sourceTextRef.current, (prev) => ({ ...prev, wordInsights: mergedData }));
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
       } finally {
@@ -1172,11 +1272,16 @@ export default function App() {
         }
       }
     },
-    [config.dictOverlayWriteback, getEndpointForProvider, getModelForProvider],
+    [config.dictOverlayWriteback, getEndpointForProvider, getModelForProvider, patchActiveLookupHistory],
   );
 
   const runTranslation = useCallback(
-    async (text: string, providerOverride?: ProviderId, targetLangOverride?: string) => {
+    async (
+      text: string,
+      providerOverride?: ProviderId,
+      targetLangOverride?: string,
+      options?: { skipHistoryPush?: boolean },
+    ) => {
       const chosenProvider = providerOverride || config.provider;
       const desiredTarget = targetLangOverride || config.targetLang;
       const model = getModelForProvider(chosenProvider);
@@ -1186,12 +1291,25 @@ export default function App() {
       translateAbortRef.current?.abort();
       const seq = ++translateSeqRef.current;
 
+      sourceTextRef.current = text;
       setSourceText(text);
       setActivePopoverProvider(chosenProvider);
       setTranslateError(null);
       setMissingEnvProvider(null);
       setFallbackNotice(null);
       stopAudio();
+
+      if (!options?.skipHistoryPush) {
+        commitLookupHistoryPush(text, {
+          sourceText: text,
+          translatedText: '',
+          sourceLang: desiredTarget.startsWith('zh') ? 'en-US' : 'zh-CN',
+          targetLang: desiredTarget,
+          provider: chosenProvider,
+          fallbackNotice: null,
+          wordInsights: null,
+        });
+      }
 
       // Parallel single-word dual phonetics (+ etymology ONLY if user remembered expanded state; 0 AI tokens when folded)
       const sourceLookupWord = extractLookupEnglishWord(text);
@@ -1208,6 +1326,14 @@ export default function App() {
         setTargetLang(cached.targetLang);
         setElapsedMs(0);
         setTranslating(false);
+        patchActiveLookupHistory(text, (prev) => ({
+          ...prev,
+          translatedText: cached.translatedText,
+          sourceLang: cached.sourceLang,
+          targetLang: cached.targetLang,
+          provider: chosenProvider,
+          fallbackNotice: null,
+        }));
         if (!sourceLookupWord && cached.targetLang.startsWith('en')) {
           const translatedWord = extractTranslatedEnglishWord(cached.translatedText);
           if (translatedWord) {
@@ -1399,6 +1525,14 @@ export default function App() {
         setTargetLang(resolvedTargetLang);
         setElapsedMs(typeof data.elapsedMs === 'number' ? data.elapsedMs : null);
         setFallbackNotice(notice);
+        patchActiveLookupHistory(text, (prev) => ({
+          ...prev,
+          translatedText: finalTranslated,
+          sourceLang: resolvedSourceLang,
+          targetLang: resolvedTargetLang,
+          provider: resolvedProvider,
+          fallbackNotice: notice,
+        }));
         if (!sourceLookupWord && resolvedTargetLang.startsWith('en')) {
           const translatedWord = extractTranslatedEnglishWord(finalTranslated);
           if (translatedWord) {
@@ -1431,6 +1565,7 @@ export default function App() {
       }
     },
     [
+      commitLookupHistoryPush,
       config.provider,
       config.targetLang,
       config.style,
@@ -1443,6 +1578,7 @@ export default function App() {
       fetchWordInsightsForPopover,
       getEndpointForProvider,
       getModelForProvider,
+      patchActiveLookupHistory,
       stopAudio,
     ],
   );
@@ -1517,8 +1653,6 @@ export default function App() {
   const handleTriggerTranslate = useCallback(
     (text: string, anchor: PopoverAnchor, meta?: { contextSentence?: string; sourceTitle?: string }) => {
       selectionMetaRef.current = meta || {};
-      wordTrailRef.current = [];
-      setWordTrail([]);
       setVocabDemotedWord(null);
       setPopoverAnchor(anchor);
       setPopoverOpen(true);
@@ -1555,8 +1689,6 @@ export default function App() {
   const handleReopenHistoryItem = useCallback(
     (item: TranslationResult, anchor: PopoverAnchor) => {
       selectionMetaRef.current = {};
-      wordTrailRef.current = [];
-      setWordTrail([]);
       setPopoverAnchor(anchor);
       setPopoverOpen(true);
       setCurrentHotLookupCount(
@@ -1892,7 +2024,7 @@ export default function App() {
 
     try {
       let verifiedBytes: Uint8Array<ArrayBuffer> | null = null;
-      let extVersion = '2.1.10';
+      let extVersion = '2.1.12';
       let verifiedCrc32 = '';
       let bundledBooks = 0;
       let bundledWords = 0;
@@ -2495,6 +2627,15 @@ export default function App() {
     [handleUpdateVocabPrefs],
   );
 
+  const handleSetDefaultFavoriteBookWithToast = useCallback(
+    (bookId: string) => {
+      handleUpdateVocabPrefs({ defaultFavoriteBookId: bookId });
+      const targetName = wordbooks.find((b) => b.id === bookId)?.name || '我的生词本';
+      showDownloadToast('ok', `默认收藏词本已设为「${targetName}」`);
+    },
+    [handleUpdateVocabPrefs, showDownloadToast, wordbooks],
+  );
+
   const handleCreateWordbook = useCallback(
     async (input: {
       name: string;
@@ -2832,25 +2973,60 @@ export default function App() {
   const handleSelectPopoverCognate = useCallback(
     (cognateWord: string) => {
       if (!cognateWord) return;
-      if (sourceText.trim() && sourceText.trim().toLowerCase() !== cognateWord.toLowerCase()) {
-        const nextTrail = [...wordTrailRef.current.slice(-9), sourceText.trim()];
-        wordTrailRef.current = nextTrail;
-        setWordTrail(nextTrail);
-      }
       runTranslation(cognateWord, activePopoverProvider, 'zh-CN');
     },
-    [activePopoverProvider, runTranslation, sourceText],
+    [activePopoverProvider, runTranslation],
   );
 
-  const handleBackWordTrail = useCallback(() => {
-    const prev = wordTrailRef.current;
-    if (prev.length === 0) return;
-    const targetWord = prev[prev.length - 1];
-    const next = prev.slice(0, -1);
-    wordTrailRef.current = next;
-    setWordTrail(next);
-    runTranslation(targetWord, activePopoverProvider);
-  }, [activePopoverProvider, runTranslation]);
+  const handleNavigateLookupHistory = useCallback(
+    (delta: -1 | 1) => {
+      const { state: nextState, entry } = stepLookupHistory(lookupHistoryRef.current, delta);
+      if (!entry) return;
+      lookupHistoryRef.current = nextState;
+      setLookupHistory(nextState);
+
+      translateAbortRef.current?.abort();
+      translateSeqRef.current += 1;
+      insightsAbortRef.current?.abort();
+      insightsSeqRef.current += 1;
+      stopAudio();
+
+      const snap = entry.snapshot;
+      sourceTextRef.current = entry.sourceText;
+      setSourceText(entry.sourceText);
+      setActivePopoverProvider(snap.provider);
+      setSourceLang(snap.sourceLang);
+      setTargetLang(snap.targetLang);
+      setTranslateError(null);
+      setMissingEnvProvider(null);
+      setFallbackNotice(snap.fallbackNotice);
+      setEtymologyLoading(false);
+      setVocabDemotedWord(null);
+      setCurrentHotLookupCount(
+        isVocabEligible(entry.sourceText) ? getStudioRecentLookupCount(entry.sourceText) : 0,
+      );
+
+      if (snap.translatedText) {
+        setTranslatedText(snap.translatedText);
+        setWordInsights(snap.wordInsights);
+        setElapsedMs(0);
+        setTranslating(false);
+      } else {
+        void runTranslation(entry.sourceText, snap.provider, snap.targetLang, { skipHistoryPush: true });
+      }
+    },
+    [runTranslation, stopAudio],
+  );
+
+  const handleNavigateLookupBack = useCallback(() => {
+    handleNavigateLookupHistory(-1);
+  }, [handleNavigateLookupHistory]);
+
+  const handleNavigateLookupForward = useCallback(() => {
+    handleNavigateLookupHistory(1);
+  }, [handleNavigateLookupHistory]);
+
+  const lookupHistoryMeta = useMemo(() => getLookupHistoryMeta(lookupHistory), [lookupHistory]);
 
   const handleSpeakPopoverAccent = useCallback(
     (word: string, accent: 'en-US' | 'en-GB') => {
@@ -2985,28 +3161,31 @@ export default function App() {
           onMarkVocabMastered={handleMarkFavMastered}
         />
 
-        <Suspense
-          fallback={
-            <section id="reader" className="py-16 border-t border-slate-900/[0.06] dark:border-white/[0.08]">
-              <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
-                <div className="crystal-panel rounded-[26px] h-[220px] crystal-shimmer" />
-              </div>
-            </section>
-          }
-        >
-          <DocumentReader
-            config={config}
-            onConfigChange={handleConfigChange}
-            onSpeakText={handleSpeakHistory}
-            speakingKey={speakingHistoryKey}
-            vocabSavedIds={vocabSavedIds}
-            wordbooks={wordbooks}
-            defaultTargetBookId={defaultFavoriteBookId}
-            onToggleVocabEntry={handleToggleVocabFromReader}
-            onRecordReaderLookup={recordReadingLookupHit}
-            onInspectInDict={handleInspectWordInDict}
-          />
-        </Suspense>
+        <LazySectionErrorBoundary sectionId="reader">
+          <Suspense
+            fallback={
+              <section id="reader" className="py-16 border-t border-slate-900/[0.06] dark:border-white/[0.08]">
+                <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
+                  <div className="crystal-panel rounded-[26px] h-[220px] crystal-shimmer" />
+                </div>
+              </section>
+            }
+          >
+            <DocumentReader
+              config={config}
+              onConfigChange={handleConfigChange}
+              onSpeakText={handleSpeakHistory}
+              speakingKey={speakingHistoryKey}
+              vocabSavedIds={vocabSavedIds}
+              wordbooks={wordbooks}
+              defaultTargetBookId={defaultFavoriteBookId}
+              onToggleVocabEntry={handleToggleVocabFromReader}
+              onSetDefaultFavoriteBook={handleSetDefaultFavoriteBookWithToast}
+              onRecordReaderLookup={recordReadingLookupHit}
+              onInspectInDict={handleInspectWordInDict}
+            />
+          </Suspense>
+        </LazySectionErrorBoundary>
 
         <Suspense
           fallback={
@@ -3095,7 +3274,7 @@ export default function App() {
 
       <footer className="border-t border-slate-900/[0.06] dark:border-white/[0.08] py-8">
         <div className="mx-auto max-w-[1160px] px-6 lg:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-          <span>Lumina Translate v2.1.10 · Chrome Manifest V3 划词翻译扩展</span>
+          <span>Lumina Translate v2.1.19 · Chrome Manifest V3 划词翻译扩展</span>
           <span>DeepSeek · 有道 · 必应 · Google · Gemini · Qwen · 自定义 OpenAI 兼容 · 微软免费神经语音</span>
         </div>
       </footer>
@@ -3125,7 +3304,10 @@ export default function App() {
         wordInsights={wordInsights}
         etymologyExpanded={etymologyExpanded}
         etymologyLoading={etymologyLoading}
-        wordTrail={wordTrail}
+        canGoBack={lookupHistoryMeta.canBack}
+        canGoForward={lookupHistoryMeta.canForward}
+        backPreview={lookupHistoryMeta.backPreview}
+        forwardPreview={lookupHistoryMeta.forwardPreview}
         onTogglePin={handleTogglePin}
         onClose={handleClosePopover}
         onSwitchProvider={handleSwitchPopoverProvider}
@@ -3136,7 +3318,8 @@ export default function App() {
         onSpeakSentence={handleSpeakPopoverSentence}
         onToggleEtymology={handleTogglePopoverEtymology}
         onSelectCognate={handleSelectPopoverCognate}
-        onBackWordTrail={handleBackWordTrail}
+        onNavigateBack={handleNavigateLookupBack}
+        onNavigateForward={handleNavigateLookupForward}
         vocabSaved={Boolean(
           currentVocabEntry ||
             wordInsights?.dictInfo?.inBooks?.some((b) => b.id === defaultFavoriteBookId),
@@ -3157,6 +3340,7 @@ export default function App() {
         defaultTargetBookId={defaultFavoriteBookId}
         onToggleVocab={handleToggleCurrentVocab}
         onToggleVocabInBook={handleToggleCurrentVocabInBook}
+        onSetDefaultFavoriteBook={handleSetDefaultFavoriteBookWithToast}
         onInspectInDict={handleInspectWordInDict}
         onOpenReader={() => {
           setActiveNav('reader');

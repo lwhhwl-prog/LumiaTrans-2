@@ -1,5 +1,5 @@
 /**
- * Lumina Translate v2.1.10 — Lossless Compact Dictionary Shard & Wordbook Builder
+ * Lumina Translate v2.1.11 — Lossless Compact Dictionary Shard & Wordbook Builder
  *
  * 1. Splits `chrome-extension/data/ecdict-core.json` into 27 gzip-compressed (level 9)
  *    first-letter shards (`a.json.gz`..`z.json.gz`, `other.json.gz`) + `manifest.json`.
@@ -38,9 +38,9 @@ function readExtensionVersion(): string {
     const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf-8')) as {
       version?: string;
     };
-    return manifest.version || '2.1.10';
+    return manifest.version || '2.1.11';
   } catch {
-    return '2.1.10';
+    return '2.1.11';
   }
 }
 

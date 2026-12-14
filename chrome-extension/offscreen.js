@@ -59,7 +59,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'LUMINA_OFFSCREEN_PLAY') {
     cleanupAudio(false);
     try {
-      const { audioContent, mimeType, playbackId, tabId } = message.payload || {};
+      const { audioContent, mimeType, playbackId, playbackRate, tabId } = message.payload || {};
       if (!audioContent) {
         sendResponse({ ok: false, error: '音频数据为空' });
         return false;
@@ -70,6 +70,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const blobUrl = URL.createObjectURL(blob);
 
       const audio = new Audio(blobUrl);
+      if (typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0) {
+        audio.playbackRate = Math.min(2.0, Math.max(0.6, playbackRate));
+      }
       currentAudio = audio;
       currentBlobUrl = blobUrl;
       activePlaybackId = playbackId || null;

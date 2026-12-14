@@ -44,7 +44,7 @@ const LUMINA_DEFAULTS = {
   },
   tts: {
     enabled: true,
-    engine: 'edge-tts', // 'edge-tts' | 'google-cloud-tts' | 'gemini-tts'
+    engine: 'edge-tts', // 'edge-tts' | 'google-free-tts' | 'baidu-free-tts' | 'google-cloud-tts' | 'gemini-tts'
     defaultMigratedToEdge: true,
     edgeVoice: 'en-US-AvaMultilingualNeural',
     authMode: 'service_account', // 'service_account' | 'api_key'

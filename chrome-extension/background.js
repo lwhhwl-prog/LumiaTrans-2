@@ -66,10 +66,8 @@ function mergeSettings(raw = {}) {
     rawTts.voicePersona || rawTts.voiceZh || rawTts.voiceEn || base.tts.voicePersona,
     base.tts.voicePersona
   );
-  const validRawEngine =
-    rawTts.engine === 'edge-tts' || rawTts.engine === 'gemini-tts' || rawTts.engine === 'google-cloud-tts'
-      ? rawTts.engine
-      : base.tts.engine;
+  const validTtsEngines = new Set(['edge-tts', 'google-free-tts', 'baidu-free-tts', 'gemini-tts', 'google-cloud-tts']);
+  const validRawEngine = validTtsEngines.has(rawTts.engine) ? rawTts.engine : base.tts.engine;
   const resolvedEngine = rawTts.defaultMigratedToEdge ? validRawEngine : 'edge-tts';
   const resolvedFontSize = Math.min(20, Math.max(12, Math.round(Number(raw.popoverFontSize ?? base.popoverFontSize) || 14)));
   const resolvedTemp = Math.min(2, Math.max(0, Number(raw.customOpenAiTemperature ?? base.customOpenAiTemperature ?? 0.2)));
@@ -590,23 +588,31 @@ async function fetchBingWebSessionFrom(url) {
   };
 }
 
-async function getBingWebSession(forceRefresh = false) {
-  if (!forceRefresh && bingWebSession && Date.now() < bingWebSession.expiresAt - 60_000) {
+async function getBingWebSession(forceRefresh = false, preferredHost = '') {
+  if (!forceRefresh && !preferredHost && bingWebSession && Date.now() < bingWebSession.expiresAt - 60_000) {
     return bingWebSession;
   }
-  if (!forceRefresh && bingWebSessionPromise) {
+  if (!forceRefresh && !preferredHost && bingWebSessionPromise) {
     return bingWebSessionPromise;
   }
+  const urls =
+    preferredHost === 'cn'
+      ? ['https://cn.bing.com/translator', 'https://www.bing.com/translator']
+      : preferredHost === 'www'
+        ? ['https://www.bing.com/translator', 'https://cn.bing.com/translator']
+        : ['https://www.bing.com/translator', 'https://cn.bing.com/translator'];
   const task = (async () => {
-    try {
-      const s = await fetchBingWebSessionFrom('https://www.bing.com/translator');
-      bingWebSession = s;
-      return s;
-    } catch {
-      const s = await fetchBingWebSessionFrom('https://cn.bing.com/translator');
-      bingWebSession = s;
-      return s;
+    let lastErr = null;
+    for (const url of urls) {
+      try {
+        const s = await fetchBingWebSessionFrom(url);
+        bingWebSession = s;
+        return s;
+      } catch (err) {
+        lastErr = err;
+      }
     }
+    throw lastErr || new Error('必应翻译会话初始化失败');
   })();
   bingWebSessionPromise = task;
   try {
@@ -616,13 +622,79 @@ async function getBingWebSession(forceRefresh = false) {
   }
 }
 
+const BING_EDGE_TRANSLATE_URL = 'https://edge.microsoft.com/translate/translatetext';
+
+async function translateWithBingEdgeBatch(texts, targetLang) {
+  if (!Array.isArray(texts) || texts.length === 0) return [];
+  const toCode = String(targetLang || 'zh-CN').startsWith('zh') ? 'zh-Hans' : 'en';
+  const url = `${BING_EDGE_TRANSLATE_URL}?from=&to=${encodeURIComponent(toCode)}&isEnterpriseClient=false`;
+
+  const chunks = [];
+  let curItems = [];
+  let curChars = 0;
+  let curStart = 0;
+  for (let i = 0; i < texts.length; i++) {
+    const t = String(texts[i] ?? '');
+    if (curItems.length > 0 && (curItems.length >= 20 || curChars + t.length > 6000)) {
+      chunks.push({ startIdx: curStart, items: curItems });
+      curItems = [];
+      curChars = 0;
+      curStart = i;
+    }
+    curItems.push(t);
+    curChars += t.length;
+  }
+  if (curItems.length > 0) {
+    chunks.push({ startIdx: curStart, items: curItems });
+  }
+
+  const out = new Array(texts.length);
+  const concurrency = Math.min(3, chunks.length);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < chunks.length) {
+      const chunk = chunks[cursor++];
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(chunk.items)
+        },
+        12000
+      );
+      if (!res.ok) {
+        throw new Error(`必应翻译接口返回 HTTP ${res.status}`);
+      }
+      const raw = await res.json();
+      if (!Array.isArray(raw) || raw.length !== chunk.items.length) {
+        throw new Error('必应翻译未返回有效译文');
+      }
+      for (let j = 0; j < chunk.items.length; j++) {
+        const tr = raw[j]?.translations?.[0]?.text;
+        const clean = typeof tr === 'string' ? tr.trim() : '';
+        if (!clean && chunk.items[j].trim()) {
+          throw new Error('必应翻译未返回有效译文');
+        }
+        out[chunk.startIdx + j] = clean;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return out;
+}
+
 async function translateWithBingWeb(text, targetLang) {
   const toCode = String(targetLang || 'zh-CN').startsWith('zh') ? 'zh-Hans' : 'en';
 
   const requestOnce = async (forceRefresh) => {
     const session = await getBingWebSession(forceRefresh);
     session.count += 1;
-    const url = `${session.baseOrigin}/ttranslatev3?isVertical=1&IG=${encodeURIComponent(session.ig)}&IID=${encodeURIComponent(`${session.iid}.${session.count}`)}`;
+    const url = `${session.baseOrigin}/ttranslatev3?isVertical=1&IG=${encodeURIComponent(session.ig)}&IID=${encodeURIComponent(session.iid)}&SFX=${session.count}`;
     const res = await fetchWithTimeout(
       url,
       {
@@ -670,24 +742,42 @@ async function translateWithBingWeb(text, targetLang) {
 }
 
 async function translateWithBing(text, targetLang) {
+  try {
+    const [translated] = await translateWithBingEdgeBatch([text], targetLang);
+    if (translated) return translated;
+  } catch (edgeErr) {
+    try {
+      return await translateWithBingWeb(text, targetLang);
+    } catch {
+      throw edgeErr;
+    }
+  }
   return translateWithBingWeb(text, targetLang);
 }
 
 async function translateWithBingBatch(texts, targetLang) {
   if (!Array.isArray(texts) || texts.length === 0) return [];
-  await getBingWebSession(false);
-  const out = new Array(texts.length);
-  const concurrency = Math.min(4, texts.length);
-  let cursor = 0;
+  try {
+    return await translateWithBingEdgeBatch(texts, targetLang);
+  } catch (edgeErr) {
+    try {
+      await getBingWebSession(false);
+      const out = new Array(texts.length);
+      const concurrency = Math.min(4, texts.length);
+      let cursor = 0;
 
-  const worker = async () => {
-    while (cursor < texts.length) {
-      const idx = cursor++;
-      out[idx] = await translateWithBingWeb(texts[idx], targetLang);
+      const worker = async () => {
+        while (cursor < texts.length) {
+          const idx = cursor++;
+          out[idx] = await translateWithBingWeb(texts[idx], targetLang);
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      return out;
+    } catch {
+      throw edgeErr;
     }
-  };
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return out;
+  }
 }
 
 async function translateWithGoogleFree(text, targetLang) {
@@ -1921,7 +2011,7 @@ async function ensureIdbHydrationAndMigration() {
       const manifestUrl = chrome.runtime.getURL('data/shards/manifest.json');
       const manifestRes = await fetch(manifestUrl);
       const manifest = manifestRes.ok ? await manifestRes.json() : null;
-      const dictHash = manifest?.dictHash || 'v2.1.10';
+      const dictHash = manifest?.dictHash || 'v2.1.11';
 
       const currentHash = await globalThis.LuminaCore.db.getMeta('dict_version_hash');
       const currentStatus = await globalThis.LuminaCore.db.getMeta('dict_hydration_status');
@@ -1952,37 +2042,212 @@ async function ensureIdbHydrationAndMigration() {
   return idbHydrationPromise;
 }
 
+const PRESET_BOOK_OVERRIDES_KEY = 'luminaExtPresetBookOverrides';
+let cachedPresetWordbooksMap = null;
+let presetWordbooksLoadPromise = null;
+
+async function loadPresetWordbooksIndex() {
+  if (cachedPresetWordbooksMap) return cachedPresetWordbooksMap;
+  if (presetWordbooksLoadPromise) return presetWordbooksLoadPromise;
+  presetWordbooksLoadPromise = (async () => {
+    const map = new Map();
+    try {
+      const res = await fetch(chrome.runtime.getURL('data/wordbooks.json'));
+      if (res.ok) {
+        const json = await res.json();
+        const rawBooks = Array.isArray(json?.books) ? json.books : [];
+        const dbCore = globalThis.LuminaCore?.db;
+        for (const b of rawBooks) {
+          if (!b || !b.id) continue;
+          const wordSet = new Set();
+          const expanded = dbCore?.expandWordbookWords
+            ? dbCore.expandWordbookWords(b)
+            : Array.isArray(b.words)
+              ? b.words.map((w) => ({ word: Array.isArray(w) ? w[0] : w }))
+              : [];
+          for (const item of expanded) {
+            const k = normalizeVocabKey(item?.word || item);
+            if (k) wordSet.add(k);
+          }
+          map.set(b.id, {
+            id: b.id,
+            name: String(b.name || b.id),
+            category: String(b.category || 'academic'),
+            wordSet,
+            baseCount: wordSet.size
+          });
+        }
+      }
+    } catch {
+      // Fallback to static catalog names if wordbooks.json unavailable
+    }
+    const catalog = globalThis.LuminaCore?.defaultFavorite?.PRESET_WORDBOOK_CATALOG || [];
+    for (const meta of catalog) {
+      if (!map.has(meta.id)) {
+        map.set(meta.id, {
+          id: meta.id,
+          name: meta.name,
+          category: meta.category,
+          wordSet: new Set(),
+          baseCount: 0
+        });
+      }
+    }
+    cachedPresetWordbooksMap = map;
+    return map;
+  })().finally(() => {
+    presetWordbooksLoadPromise = null;
+  });
+  return presetWordbooksLoadPromise;
+}
+
 async function lookupWordBooksFromIdb(canonicalWord) {
+  const key = normalizeVocabKey(canonicalWord);
+  if (!key) return [];
+  const bookMap = new Map();
+  let usedIdb = false;
   try {
     const db = await globalThis.LuminaCore.db.openLuminaDb();
     const status = await globalThis.LuminaCore.db.getMeta('dict_hydration_status');
-    if (status !== 'ready') return [];
-    const tx = db.transaction(['wordbook_items', 'wordbooks_meta'], 'readonly');
-    const itemsStore = tx.objectStore('wordbook_items');
-    const metaStore = tx.objectStore('wordbooks_meta');
-    const rows = await new Promise((resolve) => {
-      const req = itemsStore.index('by_word').getAll(canonicalWord);
-      req.onsuccess = () => resolve(req.result || []);
-      req.onerror = () => resolve([]);
-    });
-    if (!rows.length) return [];
-    const metas = await new Promise((resolve) => {
-      const req = metaStore.getAll();
-      req.onsuccess = () => resolve(req.result || []);
-      req.onerror = () => resolve([]);
-    });
-    const metaById = new Map(metas.map((m) => [m.id, m.name]));
-    const seen = new Set();
-    const out = [];
-    for (const r of rows) {
-      if (seen.has(r.bookId)) continue;
-      seen.add(r.bookId);
-      out.push({ id: r.bookId, name: metaById.get(r.bookId) || r.bookId });
+    if (status === 'ready') {
+      usedIdb = true;
+      const tx = db.transaction(['wordbook_items', 'wordbooks_meta'], 'readonly');
+      const itemsStore = tx.objectStore('wordbook_items');
+      const metaStore = tx.objectStore('wordbooks_meta');
+      const rows = await new Promise((resolve) => {
+        const req = itemsStore.index('by_word').getAll(canonicalWord);
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+      if (rows.length) {
+        const metas = await new Promise((resolve) => {
+          const req = metaStore.getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => resolve([]);
+        });
+        const metaById = new Map(metas.map((m) => [m.id, m.name]));
+        for (const r of rows) {
+          if (!bookMap.has(r.bookId)) {
+            bookMap.set(r.bookId, metaById.get(r.bookId) || r.bookId);
+          }
+        }
+      }
     }
-    return out;
   } catch {
-    return [];
+    // fallback below
   }
+
+  if (!usedIdb) {
+    try {
+      const presetIndex = await loadPresetWordbooksIndex();
+      for (const [id, info] of presetIndex.entries()) {
+        if (info.wordSet.has(key)) {
+          bookMap.set(id, info.name);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Merge user preset overrides (added / removed) so inBooks is always live
+  try {
+    const store = await chrome.storage.local.get(PRESET_BOOK_OVERRIDES_KEY);
+    const overrides = store?.[PRESET_BOOK_OVERRIDES_KEY];
+    if (overrides && typeof overrides === 'object') {
+      const presetIndex = await loadPresetWordbooksIndex();
+      for (const [bookId, rawOv] of Object.entries(overrides)) {
+        if (!rawOv || typeof rawOv !== 'object') continue;
+        const removed = Array.isArray(rawOv.removed) ? rawOv.removed : [];
+        const added = Array.isArray(rawOv.added) ? rawOv.added : [];
+        if (removed.some((w) => normalizeVocabKey(w) === key)) {
+          bookMap.delete(bookId);
+          continue;
+        }
+        if (added.some((it) => normalizeVocabKey(Array.isArray(it) ? it[0] : it) === key)) {
+          const name =
+            presetIndex.get(bookId)?.name ||
+            globalThis.LuminaCore?.defaultFavorite?.getPresetWordbookMeta?.(bookId)?.name ||
+            bookId;
+          bookMap.set(bookId, name);
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return Array.from(bookMap.entries()).map(([id, name]) => ({ id, name }));
+}
+
+async function handleCheckBookWord(payload) {
+  const key = normalizeVocabKey(payload?.word || '');
+  let bookId = String(payload?.bookId || '').trim();
+  const stored = await chrome.storage.local.get([
+    'luminaExtVocabPrefs',
+    'luminaExtCustomBooks',
+    PRESET_BOOK_OVERRIDES_KEY,
+    VOCAB_STORAGE_KEY
+  ]);
+  if (!bookId) {
+    const prefFav = stored?.luminaExtVocabPrefs?.defaultFavoriteBookId;
+    bookId = typeof prefFav === 'string' && prefFav.trim() ? prefFav.trim() : 'my-favorites';
+  }
+  if (!key) {
+    return { bookId, word: '', saved: false, bookName: '我的生词本' };
+  }
+  if (bookId === 'my-favorites') {
+    const entries = Array.isArray(stored?.[VOCAB_STORAGE_KEY]) ? stored[VOCAB_STORAGE_KEY] : [];
+    return {
+      bookId: 'my-favorites',
+      word: key,
+      saved: entries.some((e) => e && e.id === key),
+      bookName: '我的生词本'
+    };
+  }
+  const customBooks = Array.isArray(stored?.luminaExtCustomBooks) ? stored.luminaExtCustomBooks : [];
+  const customBook = customBooks.find((b) => b && b.id === bookId);
+  if (customBook) {
+    const words = Array.isArray(customBook.words) ? customBook.words : [];
+    const saved = words.some((it) => normalizeVocabKey(Array.isArray(it) ? it[0] : it) === key);
+    return {
+      bookId: customBook.id,
+      word: key,
+      saved,
+      bookName: String(customBook.name || '自定义单词本')
+    };
+  }
+  const presetIndex = await loadPresetWordbooksIndex();
+  const presetInfo = presetIndex.get(bookId);
+  if (presetInfo) {
+    const overrides = stored?.[PRESET_BOOK_OVERRIDES_KEY] || {};
+    const ov = overrides[bookId];
+    const baseHasWord = presetInfo.wordSet.has(key);
+    const checkFn = globalThis.LuminaCore?.defaultFavorite?.isWordInPresetBook;
+    const saved = checkFn
+      ? checkFn({ word: key, baseHasWord, override: ov })
+      : (() => {
+          const removed = Array.isArray(ov?.removed) ? ov.removed : [];
+          if (removed.some((w) => normalizeVocabKey(w) === key)) return false;
+          const added = Array.isArray(ov?.added) ? ov.added : [];
+          if (added.some((it) => normalizeVocabKey(Array.isArray(it) ? it[0] : it) === key)) return true;
+          return baseHasWord;
+        })();
+    return {
+      bookId: presetInfo.id,
+      word: key,
+      saved,
+      bookName: presetInfo.name,
+      isPreset: true
+    };
+  }
+  const entries = Array.isArray(stored?.[VOCAB_STORAGE_KEY]) ? stored[VOCAB_STORAGE_KEY] : [];
+  return {
+    bookId: 'my-favorites',
+    word: key,
+    saved: entries.some((e) => e && e.id === key),
+    bookName: '我的生词本'
+  };
 }
 
 async function maybeWritebackWordOverlay(settings, candidate) {
@@ -3386,7 +3651,8 @@ function resolveEdgeVoiceForText(edgeVoice, text, explicitAccent, defaultEnglish
     const id = isFemale ? 'en-US-AvaMultilingualNeural' : 'en-US-AndrewMultilingualNeural';
     return { voiceId: id, xmlLang: 'en-US', label: EDGE_VOICE_CATALOG[id].label };
   }
-  if (hasZh && !hasEn && base.locale === 'en-GB') {
+  // Pure Chinese: always use native zh-CN neural voice so both Bing HTTPS (/tfettts) and Edge WS handle it reliably
+  if (hasZh && !hasEn) {
     const id = isFemale ? 'zh-CN-XiaoxiaoNeural' : 'zh-CN-YunxiNeural';
     return { voiceId: id, xmlLang: 'zh-CN', label: EDGE_VOICE_CATALOG[id].label };
   }
@@ -3598,21 +3864,57 @@ function randomHex16(upper) {
 
 let edgeDnrRuleReady = false;
 let edgeDnrRulePromise = null;
+let bingHttpsTtsCooldownUntil = 0;
+let edgeWsCooldownUntil = 0;
+let googleTtsCooldownUntil = 0;
+
+function isMicrosoftEdgeBrowser() {
+  try {
+    const ua = String(globalThis.navigator?.userAgent || '');
+    if (/\bEdg(?:A|iOS)?\/\d+/i.test(ua)) return true;
+    const brands = globalThis.navigator?.userAgentData?.brands;
+    if (Array.isArray(brands) && brands.some((b) => /Microsoft\s+Edge/i.test(String(b?.brand || '')))) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 async function ensureEdgeTtsDnrRule() {
   if (edgeDnrRuleReady) return true;
   if (edgeDnrRulePromise) return edgeDnrRulePromise;
   const dnr = chrome.declarativeNetRequest;
-  if (!dnr?.updateSessionRules && !dnr?.updateDynamicRules) return false;
+  if (!dnr?.updateSessionRules && !dnr?.updateDynamicRules) return true;
   edgeDnrRulePromise = (async () => {
-    // Chrome MV3 strictly forbids { header: 'Cookie', operation: 'set' } in DNR rules.
-    // Microsoft Edge ReadAloud only requires Edge User-Agent (and optionally Origin).
-    const headerVariants = [
-      [
-        { header: 'Origin', operation: 'set', value: EDGE_TTS_ORIGIN },
-        { header: 'User-Agent', operation: 'set', value: EDGE_TTS_UA }
-      ],
-      [{ header: 'User-Agent', operation: 'set', value: EDGE_TTS_UA }]
+    const muid = randomHex16(true);
+    const requestHeaders = [
+      { header: 'Origin', operation: 'set', value: EDGE_TTS_ORIGIN },
+      { header: 'User-Agent', operation: 'set', value: EDGE_TTS_UA },
+      { header: 'Cookie', operation: 'set', value: `muid=${muid};` }
     ];
+    const rules = [
+      {
+        id: EDGE_DNR_RULE_ID,
+        priority: 2,
+        action: { type: 'modifyHeaders', requestHeaders },
+        condition: {
+          urlFilter: '||speech.platform.bing.com/',
+          resourceTypes: ['websocket', 'xmlhttprequest', 'other']
+        }
+      },
+      {
+        id: EDGE_DNR_RULE_ID + 2,
+        priority: 2,
+        action: { type: 'modifyHeaders', requestHeaders },
+        condition: {
+          urlFilter: '||api.msedgeservices.com/',
+          resourceTypes: ['websocket', 'xmlhttprequest', 'other']
+        }
+      }
+    ];
+    const removeIds = [EDGE_DNR_RULE_ID, EDGE_DNR_RULE_ID + 2];
     const updaters = [];
     if (typeof dnr.updateSessionRules === 'function') {
       updaters.push((spec) => dnr.updateSessionRules(spec));
@@ -3622,33 +3924,15 @@ async function ensureEdgeTtsDnrRule() {
     }
     try {
       for (const applyRule of updaters) {
-        for (const requestHeaders of headerVariants) {
-          try {
-            await applyRule({
-              removeRuleIds: [EDGE_DNR_RULE_ID],
-              addRules: [
-                {
-                  id: EDGE_DNR_RULE_ID,
-                  priority: 1,
-                  action: {
-                    type: 'modifyHeaders',
-                    requestHeaders
-                  },
-                  condition: {
-                    urlFilter: '||speech.platform.bing.com/',
-                    resourceTypes: ['websocket', 'xmlhttprequest', 'other']
-                  }
-                }
-              ]
-            });
-            edgeDnrRuleReady = true;
-            return true;
-          } catch {
-            // Try narrower header set or alternate rule store
-          }
+        try {
+          await applyRule({ removeRuleIds: removeIds, addRules: rules });
+          edgeDnrRuleReady = true;
+          return true;
+        } catch {
+          // Try alternate rule store
         }
       }
-      return false;
+      return true;
     } finally {
       edgeDnrRulePromise = null;
     }
@@ -3657,23 +3941,30 @@ async function ensureEdgeTtsDnrRule() {
 }
 
 async function calibrateEdgeClockSkew() {
-  try {
-    const res = await fetchWithTimeout('https://speech.platform.bing.com/', { method: 'HEAD' }, 3500);
-    const dateHdr = res.headers.get('date');
-    if (dateHdr) {
-      const serverMs = Date.parse(dateHdr);
-      if (!Number.isNaN(serverMs)) {
-        const skew = serverMs / 1000 - Date.now() / 1000;
-        if (Math.abs(skew) > 30) {
-          edgeClockSkewSec = skew;
-          edgeCachedGecBucket = -1;
-          edgeCachedGecToken = '';
-          return true;
+  const probeUrls = [
+    'https://speech.platform.bing.com/',
+    'https://edge.microsoft.com/translate/auth'
+  ];
+  for (const probeUrl of probeUrls) {
+    try {
+      const res = await fetchWithTimeout(probeUrl, { method: 'HEAD' }, 3500);
+      const dateHdr = res.headers.get('date');
+      if (dateHdr) {
+        const serverMs = Date.parse(dateHdr);
+        if (!Number.isNaN(serverMs)) {
+          const skew = serverMs / 1000 - Date.now() / 1000;
+          if (Math.abs(skew) > 10) {
+            edgeClockSkewSec = skew;
+            edgeCachedGecBucket = -1;
+            edgeCachedGecToken = '';
+            return true;
+          }
+          return false;
         }
       }
+    } catch {
+      // try next probe
     }
-  } catch {
-    // ignore
   }
   return false;
 }
@@ -3688,14 +3979,18 @@ function escapeEdgeSsml(text) {
     .replace(/'/g, '&apos;');
 }
 
-function synthesizeEdgeTtsWs(ssml, timeoutMs = 9000) {
+function synthesizeEdgeTtsWs(ssml, timeoutMs = 9000, endpoint = 'bing') {
   return new Promise((resolve, reject) => {
     const connId = randomHex16(false);
     const token = generateEdgeSecMsGecV2();
     const url =
-      `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1` +
-      `?TrustedClientToken=${EDGE_TRUSTED_CLIENT_TOKEN}&ConnectionId=${connId}` +
-      `&Sec-MS-GEC=${token}&Sec-MS-GEC-Version=${EDGE_SEC_MS_GEC_VERSION}`;
+      endpoint === 'msedge'
+        ? `wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1` +
+          `?Ocp-Apim-Subscription-Key=${EDGE_TRUSTED_CLIENT_TOKEN}&ConnectionId=${connId}` +
+          `&Sec-MS-GEC=${token}&Sec-MS-GEC-Version=${EDGE_SEC_MS_GEC_VERSION}`
+        : `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1` +
+          `?TrustedClientToken=${EDGE_TRUSTED_CLIENT_TOKEN}&ConnectionId=${connId}` +
+          `&Sec-MS-GEC=${token}&Sec-MS-GEC-Version=${EDGE_SEC_MS_GEC_VERSION}`;
 
     let settled = false;
     const chunks = [];
@@ -3864,8 +4159,8 @@ function isLikelyMp3Bytes(bytes) {
 async function synthesizeBingHttpsChunk(chunkText, resolved, rateStr) {
   const ssml = `<speak version="1.0" xml:lang="${resolved.xmlLang}"><voice xml:lang="${resolved.xmlLang}" name="${resolved.voiceId}"><prosody rate="${rateStr}">${escapeEdgeSsml(chunkText)}</prosody></voice></speak>`;
 
-  const requestOnce = async (forceRefresh) => {
-    const session = await getBingWebSession(forceRefresh);
+  const requestOnce = async (forceRefresh, preferredHost = '') => {
+    const session = await getBingWebSession(forceRefresh, preferredHost);
     session.count += 1;
     const url = `${session.baseOrigin}/tfettts?isVertical=1&IG=${encodeURIComponent(session.ig)}&IID=${encodeURIComponent(`${session.iid}.${session.count}`)}`;
     const body = new URLSearchParams({
@@ -3883,11 +4178,12 @@ async function synthesizeBingHttpsChunk(chunkText, resolved, rateStr) {
         },
         body: body.toString()
       },
-      9000
+      7500
     );
     if (!res.ok) {
       const err = new Error(`Bing TTS HTTP ${res.status}`);
       err.status = res.status;
+      err.origin = session.baseOrigin;
       throw err;
     }
     const contentType = String(res.headers.get('content-type') || '').toLowerCase();
@@ -3895,21 +4191,28 @@ async function synthesizeBingHttpsChunk(chunkText, resolved, rateStr) {
     if (!contentType.includes('audio') && !isLikelyMp3Bytes(buf)) {
       const err = new Error('Bing TTS 返回非音频响应');
       err.status = 401;
+      err.origin = session.baseOrigin;
       throw err;
     }
     if (buf.length < 64) {
       const err = new Error('Bing TTS 返回空音频');
       err.status = 502;
+      err.origin = session.baseOrigin;
       throw err;
     }
     return buf;
   };
 
   try {
-    return await requestOnce(false);
+    return await requestOnce(false, '');
   } catch (err) {
     if (err?.status === 401 || err?.status === 403 || err?.status === 429 || err?.status === 502) {
-      return await requestOnce(true);
+      const altHost = String(err?.origin || '').includes('cn.bing.com') ? 'www' : 'cn';
+      try {
+        return await requestOnce(true, altHost);
+      } catch {
+        return await requestOnce(true, altHost === 'cn' ? 'www' : 'cn');
+      }
     }
     throw err;
   }
@@ -3948,6 +4251,224 @@ async function synthesizeBingHttpsNeuralTts(text, resolved, rateStr) {
   return uint8ArrayToBase64(merged);
 }
 
+function mergeAudioByteParts(parts) {
+  let totalBytes = 0;
+  for (const part of parts) totalBytes += part.length;
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.length;
+  }
+  return uint8ArrayToBase64(merged);
+}
+
+async function synthesizeYoudaoWordHttpsTts(text, accent) {
+  const clean = String(text || '').trim();
+  if (!clean || clean.length > 42 || /[\u4e00-\u9fff\r\n]/.test(clean)) {
+    throw new Error('仅英文词条支持有道词典发音');
+  }
+  const wordCount = clean.split(/\s+/).filter(Boolean).length;
+  if (wordCount > 4) {
+    throw new Error('超长句子改用整句语音通道');
+  }
+  const type = accent === 'en-GB' ? '1' : '2';
+  const url = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(clean)}&type=${type}`;
+  const res = await fetchWithTimeout(url, { method: 'GET' }, 5000);
+  if (!res.ok) throw new Error(`有道语音 HTTP ${res.status}`);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (!isLikelyMp3Bytes(buf)) throw new Error('有道语音返回非 MP3');
+  return uint8ArrayToBase64(buf);
+}
+
+async function synthesizeGoogleHttpsTts(text, lang) {
+  const chunks = splitTextForBingTts(text, 175);
+  if (chunks.length === 0) throw new Error('朗读文本不能为空');
+  const tl = lang === 'zh-CN' ? 'zh-CN' : lang === 'en-GB' ? 'en-GB' : 'en-US';
+  const parts = [];
+  for (const chunk of chunks) {
+    const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunk)}`;
+    const res = await fetchWithTimeout(url, { method: 'GET' }, 3500);
+    if (!res.ok) throw new Error(`Google TTS HTTP ${res.status}`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (!isLikelyMp3Bytes(buf)) throw new Error('Google TTS 返回非音频');
+    parts.push(buf);
+  }
+  return mergeAudioByteParts(parts);
+}
+
+async function synthesizeBaiduHttpsTts(text, lang, speakingRate) {
+  const chunks = splitTextForBingTts(text, 155);
+  if (chunks.length === 0) throw new Error('朗读文本不能为空');
+  const lan = lang === 'zh-CN' ? 'zh' : lang === 'en-GB' ? 'uk' : 'en';
+  const spd = Math.min(7, Math.max(2, Math.round(3 + (speakingRate - 1.0) * 4)));
+  const parts = [];
+  for (const chunk of chunks) {
+    const url = `https://fanyi.baidu.com/gettts?lan=${encodeURIComponent(lan)}&text=${encodeURIComponent(chunk)}&spd=${spd}&source=web`;
+    const res = await fetchWithTimeout(url, { method: 'GET' }, 6000);
+    if (!res.ok) throw new Error(`Baidu TTS HTTP ${res.status}`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (!isLikelyMp3Bytes(buf)) throw new Error('Baidu TTS 返回非音频');
+    parts.push(buf);
+  }
+  return mergeAudioByteParts(parts);
+}
+
+function resolveUnifiedTargetLang(text, requestedAccent, defaultEnglishAccent) {
+  if (requestedAccent === 'en-GB' || requestedAccent === 'en-US') {
+    return requestedAccent;
+  }
+  if (/[\u4e00-\u9fff]/.test(String(text || ''))) {
+    return 'zh-CN';
+  }
+  return defaultEnglishAccent === 'en-GB' ? 'en-GB' : 'en-US';
+}
+
+async function handleGoogleFreeTts(settings, payload = {}) {
+  const rawText = (payload.text || '').trim();
+  if (!rawText) throw new Error('朗读文本不能为空。');
+  const text = rawText.slice(0, 1200);
+  const normalizedText = normalizeTextForSpeech(text);
+  const speakingRate = Math.min(1.5, Math.max(0.7, Number(payload.speakingRate ?? settings.tts.speakingRate) || 1.0));
+  const defaultEnglishAccent = settings.tts.englishAccent === 'en-GB' ? 'en-GB' : 'en-US';
+  const requestedAccent =
+    payload.lang === 'en-GB' ? 'en-GB' : payload.lang === 'en-US' ? 'en-US' : '';
+  const targetLang = resolveUnifiedTargetLang(normalizedText, requestedAccent, defaultEnglishAccent);
+  const bypassCache = Boolean(payload.bypassCache);
+  if (bypassCache) {
+    googleTtsCooldownUntil = 0;
+  }
+
+  const cacheKey = `google-free-tts|${targetLang}|${speakingRate}|${normalizedText}`;
+  if (!bypassCache) {
+    const cached = await getPersistentTtsCache(cacheKey);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const existing = !bypassCache ? inFlightTts.get(cacheKey) : null;
+  if (existing) {
+    const res = await existing;
+    return { ...res, cached: true };
+  }
+
+  const task = (async () => {
+    let audioBase64 = '';
+    let voiceName =
+      targetLang === 'zh-CN'
+        ? 'Google 免费云端语音（中文）'
+        : targetLang === 'en-GB'
+          ? 'Google 免费云端语音（英音）'
+          : 'Google 免费云端语音（美音）';
+    let modelName = `google-free-${targetLang}`;
+    let clientPlaybackRate = speakingRate;
+    let usedPrimary = false;
+    let lastErr = null;
+
+    if (Date.now() >= googleTtsCooldownUntil) {
+      try {
+        audioBase64 = await synthesizeGoogleHttpsTts(normalizedText, targetLang);
+        googleTtsCooldownUntil = 0;
+        usedPrimary = true;
+      } catch (err) {
+        lastErr = err;
+        googleTtsCooldownUntil = Date.now() + 5 * 60 * 1000;
+      }
+    }
+
+    if (!audioBase64) {
+      try {
+        audioBase64 = await synthesizeBaiduHttpsTts(normalizedText, targetLang, speakingRate);
+        voiceName =
+          targetLang === 'zh-CN'
+            ? '百度云端语音（中文 · 自动兜底）'
+            : targetLang === 'en-GB'
+              ? '百度云端语音（英音 · 自动兜底）'
+              : '百度云端语音（美音 · 自动兜底）';
+        modelName = `baidu-free-${targetLang}`;
+        clientPlaybackRate = 1.0;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    if (!audioBase64) {
+      throw lastErr || new Error('Google 免费云端语音暂不可用');
+    }
+
+    const resultPayload = {
+      audioContent: audioBase64,
+      mimeType: 'audio/mpeg',
+      engine: 'google-free-tts',
+      voiceName,
+      model: modelName,
+      playbackRate: clientPlaybackRate
+    };
+    if (usedPrimary) {
+      await setPersistentTtsCache(cacheKey, resultPayload);
+    }
+    return { ...resultPayload, cached: false };
+  })();
+
+  inFlightTts.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightTts.delete(cacheKey);
+  }
+}
+
+async function handleBaiduFreeTts(settings, payload = {}) {
+  const rawText = (payload.text || '').trim();
+  if (!rawText) throw new Error('朗读文本不能为空。');
+  const text = rawText.slice(0, 1200);
+  const normalizedText = normalizeTextForSpeech(text);
+  const speakingRate = Math.min(1.5, Math.max(0.7, Number(payload.speakingRate ?? settings.tts.speakingRate) || 1.0));
+  const defaultEnglishAccent = settings.tts.englishAccent === 'en-GB' ? 'en-GB' : 'en-US';
+  const requestedAccent =
+    payload.lang === 'en-GB' ? 'en-GB' : payload.lang === 'en-US' ? 'en-US' : '';
+  const targetLang = resolveUnifiedTargetLang(normalizedText, requestedAccent, defaultEnglishAccent);
+  const bypassCache = Boolean(payload.bypassCache);
+
+  const cacheKey = `baidu-free-tts|${targetLang}|${speakingRate}|${normalizedText}`;
+  if (!bypassCache) {
+    const cached = await getPersistentTtsCache(cacheKey);
+    if (cached) return { ...cached, cached: true };
+  }
+
+  const existing = !bypassCache ? inFlightTts.get(cacheKey) : null;
+  if (existing) {
+    const res = await existing;
+    return { ...res, cached: true };
+  }
+
+  const task = (async () => {
+    const audioBase64 = await synthesizeBaiduHttpsTts(normalizedText, targetLang, speakingRate);
+    const voiceName =
+      targetLang === 'zh-CN'
+        ? '百度免费云端语音（中文）'
+        : targetLang === 'en-GB'
+          ? '百度免费云端语音（英音）'
+          : '百度免费云端语音（美音）';
+    const resultPayload = {
+      audioContent: audioBase64,
+      mimeType: 'audio/mpeg',
+      engine: 'baidu-free-tts',
+      voiceName,
+      model: `baidu-free-${targetLang}`,
+      playbackRate: 1.0
+    };
+    await setPersistentTtsCache(cacheKey, resultPayload);
+    return { ...resultPayload, cached: false };
+  })();
+
+  inFlightTts.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightTts.delete(cacheKey);
+  }
+}
+
 async function handleEdgeTts(settings, payload = {}) {
   const rawText = (payload.text || '').trim();
   if (!rawText) throw new Error('朗读文本不能为空。');
@@ -3960,13 +4481,22 @@ async function handleEdgeTts(settings, payload = {}) {
   const effectiveEnglishAccent = requestedAccent || defaultEnglishAccent;
   const edgeVoice = normalizeEdgeVoiceId(payload.edgeVoice || settings.tts.edgeVoice);
 
-  const cacheKey = `edge-tts|${edgeVoice}|${requestedAccent}|${defaultEnglishAccent}|${speakingRate}|${normalizedText}`;
-  const cached = await getPersistentTtsCache(cacheKey);
-  if (cached) {
-    return { ...cached, cached: true };
+  const bypassCache = Boolean(payload.bypassCache);
+  if (bypassCache) {
+    bingHttpsTtsCooldownUntil = 0;
+    edgeWsCooldownUntil = 0;
   }
 
-  const existing = inFlightTts.get(cacheKey);
+  // v3 prefix isolates clean unified Edge neural audio from older builds
+  const cacheKey = `edge-tts-v3|${edgeVoice}|${requestedAccent}|${defaultEnglishAccent}|${speakingRate}|${normalizedText}`;
+  if (!bypassCache) {
+    const cached = await getPersistentTtsCache(cacheKey);
+    if (cached) {
+      return { ...cached, cached: true };
+    }
+  }
+
+  const existing = !bypassCache ? inFlightTts.get(cacheKey) : null;
   if (existing) {
     const res = await existing;
     return { ...res, cached: true };
@@ -3978,41 +4508,138 @@ async function handleEdgeTts(settings, payload = {}) {
     const rateStr = pct >= 0 ? `+${pct}%` : `${pct}%`;
 
     let audioBase64 = '';
-    let primaryErr = null;
+    let voiceName = `微软神经语音 · ${resolved.label}`;
+    let modelName = resolved.voiceId;
+    let clientPlaybackRate = 1.0;
+    let usedMicrosoftNeural = false;
+    let lastErr = null;
 
-    // Channel 1 (Primary): Native HTTPS Microsoft Bing Neural TTS (works in all Chrome/Edge/Arc/Brave without WebSocket/DNR restrictions)
-    try {
-      audioBase64 = await synthesizeBingHttpsNeuralTts(normalizedText, resolved, rateStr);
-    } catch (err) {
-      primaryErr = err;
+    // Channel 1 (Primary): Bing Translator HTTPS Neural TTS (/tfettts, www + cn failover)
+    // Uses standard HTTPS POST with browser cookies — genuine Edge Neural Voices for zh/en-US/en-GB/mix.
+    if (Date.now() >= bingHttpsTtsCooldownUntil) {
+      try {
+        audioBase64 = await synthesizeBingHttpsNeuralTts(normalizedText, resolved, rateStr);
+        bingHttpsTtsCooldownUntil = 0;
+        voiceName = `微软神经语音 · ${resolved.label}`;
+        modelName = resolved.voiceId;
+        clientPlaybackRate = 1.0;
+        usedMicrosoftNeural = true;
+      } catch (bingErr) {
+        lastErr = bingErr;
+        // If Bing /tfettts rejects Multilingual voice id, retry with classic Aria/Guy voice id
+        if (resolved.voiceId.includes('Multilingual')) {
+          const classicId = resolved.voiceId.includes('Andrew') ? 'en-US-GuyNeural' : 'en-US-AriaNeural';
+          try {
+            audioBase64 = await synthesizeBingHttpsNeuralTts(
+              normalizedText,
+              { voiceId: classicId, xmlLang: 'en-US', label: resolved.label },
+              rateStr
+            );
+            bingHttpsTtsCooldownUntil = 0;
+            voiceName = `微软神经语音 · ${resolved.label}`;
+            modelName = classicId;
+            clientPlaybackRate = 1.0;
+            usedMicrosoftNeural = true;
+          } catch (classicErr) {
+            lastErr = classicErr;
+          }
+        }
+        if (!audioBase64) {
+          bingHttpsTtsCooldownUntil = Date.now() + 3 * 60 * 1000;
+        }
+      }
     }
 
-    // Channel 2 (Backup): Edge ReadAloud WebSocket with fixed DNR header rules
-    if (!audioBase64) {
-      const dnrOk = await ensureEdgeTtsDnrRule();
-      if (!dnrOk) {
-        throw primaryErr || new Error('扩展网络头规则不可用');
-      }
+    // Channel 2 (Direct Microsoft Edge Neural TTS WebSocket — speech.platform.bing.com & api.msedgeservices.com)
+    if (!audioBase64 && Date.now() >= edgeWsCooldownUntil) {
+      await ensureEdgeTtsDnrRule();
       const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${resolved.xmlLang}'><voice name='${resolved.voiceId}'><prosody pitch='+0Hz' rate='${rateStr}' volume='+0%'>${escapeEdgeSsml(normalizedText)}</prosody></voice></speak>`;
-      try {
-        audioBase64 = await synthesizeEdgeTtsWs(ssml, 9000);
-      } catch (firstErr) {
-        const recalibrated = await calibrateEdgeClockSkew();
-        if (!recalibrated) {
-          throw firstErr || primaryErr;
+      const wsEndpoints = ['bing', 'msedge'];
+      for (const ep of wsEndpoints) {
+        if (audioBase64) break;
+        try {
+          audioBase64 = await synthesizeEdgeTtsWs(ssml, 7500, ep);
+          edgeWsCooldownUntil = 0;
+          voiceName = `微软神经语音 · ${resolved.label}`;
+          modelName = resolved.voiceId;
+          clientPlaybackRate = 1.0;
+          usedMicrosoftNeural = true;
+        } catch (firstErr) {
+          lastErr = firstErr;
+          try {
+            const recalibrated = await calibrateEdgeClockSkew();
+            if (recalibrated) {
+              audioBase64 = await synthesizeEdgeTtsWs(ssml, 7500, ep);
+              edgeWsCooldownUntil = 0;
+              voiceName = `微软神经语音 · ${resolved.label}`;
+              modelName = resolved.voiceId;
+              clientPlaybackRate = 1.0;
+              usedMicrosoftNeural = true;
+            }
+          } catch (retryErr) {
+            lastErr = retryErr;
+          }
         }
-        audioBase64 = await synthesizeEdgeTtsWs(ssml, 9000);
       }
+      if (!audioBase64) {
+        edgeWsCooldownUntil = Date.now() + 5 * 60 * 1000;
+      }
+    }
+
+    // Channel 3 (UNIFIED Fallback — ONE single engine across zh-CN, en-US, en-GB, and mix; NEVER split words vs sentences)
+    if (!audioBase64) {
+      const targetLang = resolveUnifiedTargetLang(normalizedText, requestedAccent, defaultEnglishAccent);
+
+      if (Date.now() >= googleTtsCooldownUntil) {
+        try {
+          audioBase64 = await synthesizeGoogleHttpsTts(normalizedText, targetLang);
+          googleTtsCooldownUntil = 0;
+          voiceName =
+            targetLang === 'zh-CN'
+              ? 'Google 云端语音（中文 · 微软受限自动兜底）'
+              : targetLang === 'en-GB'
+                ? 'Google 云端语音（英音 · 微软受限自动兜底）'
+                : 'Google 云端语音（美音 · 微软受限自动兜底）';
+          modelName = `google-https-${targetLang}`;
+          clientPlaybackRate = speakingRate;
+        } catch (err) {
+          lastErr = err;
+          googleTtsCooldownUntil = Date.now() + 5 * 60 * 1000;
+        }
+      }
+
+      if (!audioBase64) {
+        try {
+          audioBase64 = await synthesizeBaiduHttpsTts(normalizedText, targetLang, speakingRate);
+          voiceName =
+            targetLang === 'zh-CN'
+              ? '百度云端语音（中文 · 自动兜底）'
+              : targetLang === 'en-GB'
+                ? '百度云端语音（英音 · 自动兜底）'
+                : '百度云端语音（美音 · 自动兜底）';
+          modelName = `baidu-https-${targetLang}`;
+          clientPlaybackRate = 1.0;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+    }
+
+    if (!audioBase64) {
+      throw lastErr || new Error('云端语音通道暂不可用');
     }
 
     const resultPayload = {
       audioContent: audioBase64,
       mimeType: 'audio/mpeg',
       engine: 'edge-tts',
-      voiceName: `微软神经语音 · ${resolved.label}`,
-      model: resolved.voiceId
+      voiceName,
+      model: modelName,
+      playbackRate: clientPlaybackRate
     };
-    await setPersistentTtsCache(cacheKey, resultPayload);
+    if (usedMicrosoftNeural) {
+      await setPersistentTtsCache(cacheKey, resultPayload);
+    }
     return { ...resultPayload, cached: false };
   })();
 
@@ -4098,6 +4725,12 @@ async function handleTts(payload = {}) {
   const engine = payload.ttsEngine || settings.tts.engine || 'edge-tts';
   if (engine === 'edge-tts') {
     return handleEdgeTts(settings, payload);
+  }
+  if (engine === 'google-free-tts') {
+    return handleGoogleFreeTts(settings, payload);
+  }
+  if (engine === 'baidu-free-tts') {
+    return handleBaiduFreeTts(settings, payload);
   }
   if (engine === 'gemini-tts') {
     return handleGeminiTts(settings, payload);
@@ -4671,8 +5304,13 @@ async function handleVocabToggle(payload) {
   // Respect explicit payload.bookId or persisted defaultFavoriteBookId in luminaExtVocabPrefs
   let targetBookId = String(payload?.bookId || '').trim();
   let storedCustomBooks = null;
+  let storedPresetOverrides = {};
   try {
-    const prefStore = await chrome.storage.local.get(['luminaExtVocabPrefs', 'luminaExtCustomBooks']);
+    const prefStore = await chrome.storage.local.get([
+      'luminaExtVocabPrefs',
+      'luminaExtCustomBooks',
+      PRESET_BOOK_OVERRIDES_KEY
+    ]);
     if (!targetBookId) {
       const prefFav = prefStore?.luminaExtVocabPrefs?.defaultFavoriteBookId;
       targetBookId = typeof prefFav === 'string' && prefFav.trim() ? prefFav.trim() : 'my-favorites';
@@ -4680,10 +5318,17 @@ async function handleVocabToggle(payload) {
     if (Array.isArray(prefStore?.luminaExtCustomBooks)) {
       storedCustomBooks = prefStore.luminaExtCustomBooks;
     }
+    if (
+      prefStore?.[PRESET_BOOK_OVERRIDES_KEY] &&
+      typeof prefStore[PRESET_BOOK_OVERRIDES_KEY] === 'object'
+    ) {
+      storedPresetOverrides = { ...prefStore[PRESET_BOOK_OVERRIDES_KEY] };
+    }
   } catch {
     if (!targetBookId) targetBookId = 'my-favorites';
   }
 
+  // Case 1: Custom wordbook
   if (targetBookId && targetBookId !== 'my-favorites' && Array.isArray(storedCustomBooks)) {
     const bookIdx = storedCustomBooks.findIndex((b) => b && b.id === targetBookId);
     if (bookIdx >= 0) {
@@ -4716,6 +5361,69 @@ async function handleVocabToggle(payload) {
         bookName: String(book.name || '自定义单词本'),
         entry: saved ? { id: key, word, translation } : null,
         total: nextWords.length
+      };
+    }
+  }
+
+  // Case 2: Built-in Preset Exam Wordbook (all 11 preset wordbooks supported via overlay diff)
+  if (targetBookId && targetBookId !== 'my-favorites') {
+    const presetIndex = await loadPresetWordbooksIndex();
+    const presetInfo = presetIndex.get(targetBookId);
+    if (presetInfo) {
+      const baseHasWord = presetInfo.wordSet.has(key);
+      const chapter =
+        String(payload?.sourceTitle || '划词收藏')
+          .trim()
+          .slice(0, 28) || '划词收藏';
+      const curOverride = storedPresetOverrides[targetBookId] || null;
+      const toggleFn = globalThis.LuminaCore?.defaultFavorite?.toggleWordInPresetBookOverride;
+      let saved = false;
+      let nextOverride = null;
+      if (toggleFn) {
+        const res = toggleFn({
+          word,
+          chapter,
+          baseHasWord,
+          override: curOverride
+        });
+        saved = res.saved;
+        nextOverride = res.nextOverride;
+      } else {
+        const prevAdded = Array.isArray(curOverride?.added) ? curOverride.added : [];
+        const prevRemoved = Array.isArray(curOverride?.removed) ? curOverride.removed : [];
+        const inRemoved = prevRemoved.some((w) => normalizeVocabKey(w) === key);
+        const inAdded = prevAdded.some((it) => normalizeVocabKey(Array.isArray(it) ? it[0] : it) === key);
+        const currentlyPresent = !inRemoved && (inAdded || baseHasWord);
+        let nextAdded = prevAdded.filter((it) => normalizeVocabKey(Array.isArray(it) ? it[0] : it) !== key);
+        let nextRemoved = prevRemoved.filter((w) => normalizeVocabKey(w) !== key);
+        if (currentlyPresent) {
+          saved = false;
+          if (baseHasWord) nextRemoved.push(key);
+        } else {
+          saved = true;
+          if (!baseHasWord) nextAdded = [[word, chapter], ...nextAdded];
+        }
+        nextOverride =
+          nextAdded.length === 0 && nextRemoved.length === 0
+            ? null
+            : { added: nextAdded, removed: nextRemoved };
+      }
+      if (nextOverride) {
+        storedPresetOverrides[targetBookId] = nextOverride;
+      } else {
+        delete storedPresetOverrides[targetBookId];
+      }
+      await chrome.storage.local.set({ [PRESET_BOOK_OVERRIDES_KEY]: storedPresetOverrides });
+      const addedCount = nextOverride ? nextOverride.added.length : 0;
+      const removedCount = nextOverride ? nextOverride.removed.length : 0;
+      return {
+        saved,
+        bookId: presetInfo.id,
+        bookName: presetInfo.name,
+        isPreset: true,
+        override: nextOverride,
+        entry: saved ? { id: key, word, translation } : null,
+        total: Math.max(0, presetInfo.baseCount + addedCount - removedCount)
       };
     }
   }
@@ -5041,6 +5749,7 @@ async function playAudioInOffscreen(payload, tabId) {
           audioContent: payload.audioContent,
           mimeType: payload.mimeType,
           playbackId: payload.playbackId,
+          playbackRate: payload.playbackRate,
           tabId: typeof tabId === 'number' ? tabId : null
         }
       },
@@ -5157,6 +5866,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     handleVocabToggle(message.payload || {})
       .then((data) => sendResponse({ ok: true, data }))
       .catch((error) => sendResponse({ ok: false, error: error.message || '收藏失败' }));
+    return true;
+  }
+
+  if (message?.type === 'LUMINA_CHECK_BOOK_WORD') {
+    handleCheckBookWord(message.payload || {})
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((error) => sendResponse({ ok: false, error: error.message || '词本状态检查失败' }));
     return true;
   }
 

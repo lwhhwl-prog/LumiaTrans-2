@@ -412,12 +412,15 @@ function speakText(text, lang = 'en-US', opts = {}) {
     };
     const cacheKey = `${lang}|${reqRate || 'default'}|${clean}`;
 
-    const playDataUrl = (dataUrl) => {
+    const playDataUrl = (dataUrl, playbackRate = 1.0) => {
       if (reqSeq !== vocabSpeechSeq) {
         finish();
         return;
       }
       const audio = new Audio(dataUrl);
+      if (typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0) {
+        audio.playbackRate = Math.min(2.0, Math.max(0.6, playbackRate));
+      }
       currentAudio = audio;
       const done = () => {
         if (currentAudio === audio) currentAudio = null;
@@ -458,11 +461,15 @@ function speakText(text, lang = 'en-US', opts = {}) {
       }
     };
 
-    const cachedUrl = vocabAudioCache.get(cacheKey);
-    if (cachedUrl) {
+    const cachedEntry = vocabAudioCache.get(cacheKey);
+    if (cachedEntry) {
       vocabAudioCache.delete(cacheKey);
-      vocabAudioCache.set(cacheKey, cachedUrl);
-      playDataUrl(cachedUrl);
+      vocabAudioCache.set(cacheKey, cachedEntry);
+      if (typeof cachedEntry === 'string') {
+        playDataUrl(cachedEntry, 1.0);
+      } else {
+        playDataUrl(cachedEntry.dataUrl, cachedEntry.playbackRate);
+      }
       return;
     }
 
@@ -476,12 +483,16 @@ function speakText(text, lang = 'en-US', opts = {}) {
         const rawMime = resp.data.mimeType || 'audio/mpeg';
         const mime = rawMime === 'audio/mp3' ? 'audio/mpeg' : rawMime;
         const dataUrl = `data:${mime};base64,${audioContent}`;
-        vocabAudioCache.set(cacheKey, dataUrl);
+        const playbackRate =
+          typeof resp.data.playbackRate === 'number' && Number.isFinite(resp.data.playbackRate)
+            ? resp.data.playbackRate
+            : 1.0;
+        vocabAudioCache.set(cacheKey, { dataUrl, playbackRate });
         if (vocabAudioCache.size > MAX_VOCAB_AUDIO_CACHE) {
           const oldest = vocabAudioCache.keys().next().value;
           if (oldest) vocabAudioCache.delete(oldest);
         }
-        playDataUrl(dataUrl);
+        playDataUrl(dataUrl, playbackRate);
         return;
       }
       fallbackSystemSpeech(resp?.data?.speakingRate ?? reqRate);
@@ -1298,7 +1309,7 @@ exportMdBtn.addEventListener('click', () => {
 exportJsonBtn.addEventListener('click', () => {
   if (entries.length === 0) return;
   const stamp = new Date().toISOString().slice(0, 10);
-  const payload = JSON.stringify({ version: '2.1.10', exportedAt: new Date().toISOString(), entries }, null, 2);
+  const payload = JSON.stringify({ version: '2.1.11', exportedAt: new Date().toISOString(), entries }, null, 2);
   downloadFile(`lumina-vocab-backup-${stamp}.json`, payload, 'application/json;charset=utf-8');
   showWhisper(`已备份 ${entries.length} 词 JSON`);
 });

@@ -1,4 +1,4 @@
-// Lumina Translate v2.1.10 — Compiled Shared Core (FSRS, Lemma, 2-Column PDF, SSE, IndexedDB v2, Markdown/LaTeX, Offline Export)
+// Lumina Translate v2.1.19 — Compiled Shared Core (FSRS, Lemma, 2-Column PDF, SSE, IndexedDB v2, Markdown/LaTeX, Offline Export, Ear-Training)
 // Auto-generated from src/shared/* via `npm run build:core`
 (() => {
   var __defProp = Object.defineProperty;
@@ -5221,16 +5221,832 @@ ${xrefStart}
     return `${base}-${modeTag}.${resolvedExt}`;
   }
 
+  // src/shared/earTraining/index.ts
+  var earTraining_exports = {};
+  __export(earTraining_exports, {
+    DEFAULT_EAR_TRAINING_CONFIG: () => DEFAULT_EAR_TRAINING_CONFIG,
+    EAR_TRAINING_PRESETS: () => EAR_TRAINING_PRESETS,
+    applyEarPreset: () => applyEarPreset,
+    buildSpokenSpelling: () => buildSpokenSpelling,
+    buildWordPlaybackSteps: () => buildWordPlaybackSteps,
+    computeForgettingRiskScore: () => computeForgettingRiskScore,
+    encodePcm16Wav: () => encodePcm16Wav,
+    estimateEarSessionSeconds: () => estimateEarSessionSeconds,
+    exportEarTrainingWav: () => exportEarTrainingWav,
+    formatSpokenGloss: () => formatSpokenGloss,
+    normalizeEarTrainingConfig: () => normalizeEarTrainingConfig,
+    orderEarTrainingQueue: () => orderEarTrainingQueue,
+    resolveWordExample: () => resolveWordExample
+  });
+  var EAR_TRAINING_PRESETS = {
+    commute: {
+      id: "commute",
+      label: "通勤速刷",
+      desc: "词×2 → 释义×1 · 紧凑高效",
+      patch: {
+        preset: "commute",
+        wordCount: 2,
+        wordAccent: "en-US",
+        spellCount: 0,
+        thinkGapMs: 0,
+        glossCount: 1,
+        exampleEnCount: 0,
+        exampleZhCount: 0,
+        stepGapMs: 320,
+        wordGapMs: 700,
+        blindMask: false
+      }
+    },
+    deep: {
+      id: "deep",
+      label: "深度精听",
+      desc: "词×2(美英交替) → 释义×1 → 英例×2 → 中例×1",
+      patch: {
+        preset: "deep",
+        wordCount: 2,
+        wordAccent: "alternate",
+        spellCount: 0,
+        thinkGapMs: 0,
+        glossCount: 1,
+        exampleEnCount: 2,
+        exampleZhCount: 1,
+        stepGapMs: 420,
+        wordGapMs: 950,
+        blindMask: false
+      }
+    },
+    blind: {
+      id: "blind",
+      label: "盲听自测",
+      desc: "词×2 → 留白 2s 回忆 → 释义×1 → 英例×1",
+      patch: {
+        preset: "blind",
+        wordCount: 2,
+        wordAccent: "en-US",
+        spellCount: 0,
+        thinkGapMs: 2e3,
+        glossCount: 1,
+        exampleEnCount: 1,
+        exampleZhCount: 0,
+        stepGapMs: 400,
+        wordGapMs: 900,
+        blindMask: true
+      }
+    }
+  };
+  var DEFAULT_EAR_TRAINING_CONFIG = {
+    ...EAR_TRAINING_PRESETS.deep.patch,
+    speakingRate: 1,
+    order: "sequential",
+    loopMode: "loop",
+    sleepMinutes: 0
+  };
+  function clampInt(val, min, max, fallback) {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  }
+  function normalizeEarTrainingConfig(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const preset = src.preset === "commute" || src.preset === "deep" || src.preset === "blind" || src.preset === "custom" ? src.preset : DEFAULT_EAR_TRAINING_CONFIG.preset;
+    const wordAccent = src.wordAccent === "en-US" || src.wordAccent === "en-GB" || src.wordAccent === "alternate" ? src.wordAccent : DEFAULT_EAR_TRAINING_CONFIG.wordAccent;
+    const order = src.order === "sequential" || src.order === "shuffle" || src.order === "risk" ? src.order : DEFAULT_EAR_TRAINING_CONFIG.order;
+    const loopMode = src.loopMode === "once" || src.loopMode === "loop" ? src.loopMode : "loop";
+    const rawRate = Number(src.speakingRate);
+    const speakingRate = Number.isFinite(rawRate) ? Math.round(Math.min(1.35, Math.max(0.75, rawRate)) * 20) / 20 : 1;
+    return {
+      preset,
+      wordCount: clampInt(src.wordCount, 0, 5, DEFAULT_EAR_TRAINING_CONFIG.wordCount),
+      wordAccent,
+      spellCount: clampInt(src.spellCount, 0, 1, DEFAULT_EAR_TRAINING_CONFIG.spellCount),
+      thinkGapMs: clampInt(src.thinkGapMs, 0, 4e3, DEFAULT_EAR_TRAINING_CONFIG.thinkGapMs),
+      glossCount: clampInt(src.glossCount, 0, 3, DEFAULT_EAR_TRAINING_CONFIG.glossCount),
+      exampleEnCount: clampInt(src.exampleEnCount, 0, 3, DEFAULT_EAR_TRAINING_CONFIG.exampleEnCount),
+      exampleZhCount: clampInt(src.exampleZhCount, 0, 2, DEFAULT_EAR_TRAINING_CONFIG.exampleZhCount),
+      stepGapMs: clampInt(src.stepGapMs, 150, 1500, DEFAULT_EAR_TRAINING_CONFIG.stepGapMs),
+      wordGapMs: clampInt(src.wordGapMs, 300, 3e3, DEFAULT_EAR_TRAINING_CONFIG.wordGapMs),
+      speakingRate,
+      order,
+      loopMode,
+      sleepMinutes: clampInt(src.sleepMinutes, 0, 120, 0),
+      blindMask: Boolean(src.blindMask)
+    };
+  }
+  function applyEarPreset(current, presetId) {
+    const preset = EAR_TRAINING_PRESETS[presetId] || EAR_TRAINING_PRESETS.deep;
+    return {
+      ...current,
+      ...preset.patch
+    };
+  }
+  function formatSpokenGloss(rawTranslation, word = "") {
+    const raw = String(rawTranslation || "").trim();
+    if (!raw) return "";
+    if (word && raw.toLowerCase() === word.trim().toLowerCase()) return "";
+    const lines = raw.split(/\r?\n+/).map(
+      (line) => line.replace(/^\s*(?:n|v|vt|vi|adj|adv|prep|conj|pron|art|int|num|a|aux|pl)\.\s*/i, "").replace(/\[[^\]]*\]/g, "").replace(/\([^)]*\)/g, "").replace(/（[^）]*）/g, "").trim()
+    ).filter(Boolean);
+    if (lines.length === 0) return raw.slice(0, 42);
+    const picked = lines.slice(0, 2).join("，");
+    const trimmed = picked.replace(/[;；]+/g, "，").replace(/，{2,}/g, "，").trim();
+    return trimmed.length > 52 ? trimmed.slice(0, 50) : trimmed;
+  }
+  function buildSpokenSpelling(word) {
+    const letters = String(word || "").trim().toLowerCase().replace(/[^a-z]/g, "");
+    if (!letters || letters.length > 26) return "";
+    return letters.split("").join(", ");
+  }
+  function resolveWordExample(item) {
+    const firstEx = Array.isArray(item.examples) ? item.examples.find((e) => e?.en && e.en.trim()) : null;
+    const en = String(firstEx?.en || item.contextSentence || "").trim();
+    const zh = String(firstEx?.zh || item.contextSentenceZh || "").trim();
+    return { en, zh };
+  }
+  function buildWordPlaybackSteps(item, cfg) {
+    const config = normalizeEarTrainingConfig(cfg);
+    const steps = [];
+    const word = String(item?.word || "").trim();
+    if (!word) return steps;
+    for (let i = 1; i <= config.wordCount; i++) {
+      const lang = config.wordAccent === "alternate" ? i % 2 === 1 ? "en-US" : "en-GB" : config.wordAccent;
+      steps.push({
+        kind: "word",
+        label: "单词朗读",
+        text: word,
+        lang,
+        repeatIndex: i,
+        repeatTotal: config.wordCount,
+        accentTag: lang === "en-GB" ? "英音" : "美音"
+      });
+    }
+    if (config.spellCount > 0) {
+      const spelled = buildSpokenSpelling(word);
+      if (spelled) {
+        for (let i = 1; i <= config.spellCount; i++) {
+          steps.push({
+            kind: "spell",
+            label: "字母拼读",
+            text: spelled,
+            lang: config.wordAccent === "en-GB" ? "en-GB" : "en-US",
+            repeatIndex: i,
+            repeatTotal: config.spellCount
+          });
+        }
+      }
+    }
+    const spokenGloss = formatSpokenGloss(item.translation, word);
+    const { en: exampleEn, zh: exampleZh } = resolveWordExample(item);
+    if (config.thinkGapMs > 0 && (config.wordCount > 0 || config.spellCount > 0) && (config.glossCount > 0 && spokenGloss)) {
+      steps.push({
+        kind: "think",
+        label: "盲听思考留白",
+        text: "",
+        lang: "",
+        repeatIndex: 1,
+        repeatTotal: 1,
+        durationMs: config.thinkGapMs
+      });
+    }
+    if (config.glossCount > 0 && spokenGloss) {
+      for (let i = 1; i <= config.glossCount; i++) {
+        steps.push({
+          kind: "gloss",
+          label: "中文释义",
+          text: spokenGloss,
+          lang: "zh-CN",
+          repeatIndex: i,
+          repeatTotal: config.glossCount
+        });
+      }
+    }
+    if (config.exampleEnCount > 0 && exampleEn) {
+      const exLang = config.wordAccent === "en-GB" ? "en-GB" : "en-US";
+      for (let i = 1; i <= config.exampleEnCount; i++) {
+        steps.push({
+          kind: "exampleEn",
+          label: "英文例句",
+          text: exampleEn,
+          lang: exLang,
+          repeatIndex: i,
+          repeatTotal: config.exampleEnCount,
+          accentTag: exLang === "en-GB" ? "英音" : "美音"
+        });
+      }
+    }
+    if (config.exampleZhCount > 0 && exampleZh) {
+      for (let i = 1; i <= config.exampleZhCount; i++) {
+        steps.push({
+          kind: "exampleZh",
+          label: "中文例句",
+          text: exampleZh,
+          lang: "zh-CN",
+          repeatIndex: i,
+          repeatTotal: config.exampleZhCount
+        });
+      }
+    }
+    if (steps.length === 0) {
+      steps.push({
+        kind: "word",
+        label: "单词朗读",
+        text: word,
+        lang: "en-US",
+        repeatIndex: 1,
+        repeatTotal: 1,
+        accentTag: "美音"
+      });
+    }
+    return steps;
+  }
+  function computeForgettingRiskScore(item, now = Date.now()) {
+    let score = 0;
+    const status = item.status || "new";
+    if (status === "learning") score += 45;
+    else if (status === "new") score += 30;
+    else if (status === "mastered") score -= 40;
+    if (typeof item.nextReviewAt === "number" && item.nextReviewAt > 0 && item.nextReviewAt <= now) {
+      const overdueDays = Math.min(30, (now - item.nextReviewAt) / 864e5);
+      score += 35 + overdueDays * 1.2;
+    }
+    if (typeof item.lapses === "number" && item.lapses > 0) {
+      score += Math.min(30, item.lapses * 8);
+    }
+    if (typeof item.stability === "number" && item.stability > 0) {
+      score += Math.max(0, 20 - Math.min(20, item.stability));
+    }
+    if (typeof item.lookupCount === "number" && item.lookupCount > 0) {
+      score += Math.min(24, item.lookupCount * 4);
+    }
+    return score;
+  }
+  function orderEarTrainingQueue(items, order, now = Date.now()) {
+    const copy = [...items];
+    if (order === "shuffle") {
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    }
+    if (order === "risk") {
+      return copy.sort((a, b) => computeForgettingRiskScore(b, now) - computeForgettingRiskScore(a, now));
+    }
+    return copy;
+  }
+  function estimateEarSessionSeconds(items, cfg) {
+    const config = normalizeEarTrainingConfig(cfg);
+    const rate = config.speakingRate || 1;
+    let totalSec = 0;
+    for (const item of items) {
+      const steps = buildWordPlaybackSteps(item, config);
+      for (const s of steps) {
+        if (s.kind === "think") {
+          totalSec += (s.durationMs || 0) / 1e3;
+        } else if (s.kind === "word") {
+          totalSec += 0.85 / rate;
+        } else if (s.kind === "spell") {
+          totalSec += Math.max(1.2, s.text.length * 0.14) / rate;
+        } else if (s.kind === "gloss") {
+          totalSec += Math.max(1.1, s.text.length * 0.16) / rate;
+        } else {
+          totalSec += Math.max(2, s.text.length * 0.075) / rate;
+        }
+        totalSec += config.stepGapMs / 1e3;
+      }
+      totalSec += config.wordGapMs / 1e3;
+    }
+    return Math.round(totalSec);
+  }
+  function encodePcm16Wav(samples, sampleRate = 24e3) {
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const blockAlign = numChannels * (bitsPerSample / 8);
+    const byteRate = sampleRate * blockAlign;
+    const dataSize = samples.length * 2;
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
+    const writeStr = (offset2, s) => {
+      for (let i = 0; i < s.length; i++) {
+        view.setUint8(offset2 + i, s.charCodeAt(i));
+      }
+    };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + dataSize, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, byteRate, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, bitsPerSample, true);
+    writeStr(36, "data");
+    view.setUint32(40, dataSize, true);
+    let offset = 44;
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(offset, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
+      offset += 2;
+    }
+    return new Uint8Array(buffer);
+  }
+  function resampleMonoLinear(input, fromRate, toRate) {
+    if (fromRate === toRate || input.length === 0) return input;
+    const ratio = fromRate / toRate;
+    const outLen = Math.max(1, Math.round(input.length / ratio));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const a = input[idx] ?? 0;
+      const b = input[Math.min(idx + 1, input.length - 1)] ?? a;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
+  function mixAudioBufferToMono(buf, targetRate) {
+    const len = buf.length;
+    const chCount = buf.numberOfChannels;
+    const mono = new Float32Array(len);
+    for (let ch = 0; ch < chCount; ch++) {
+      const data = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        mono[i] += data[i] / chCount;
+      }
+    }
+    return resampleMonoLinear(mono, buf.sampleRate, targetRate);
+  }
+  async function exportEarTrainingWav(options) {
+    const sampleRate = options.sampleRate || 24e3;
+    const cfg = normalizeEarTrainingConfig(options.config);
+    const items = options.items || [];
+    if (items.length === 0) {
+      throw new Error("没有可导出的磨耳朵词条");
+    }
+    const AudioCtx = typeof window !== "undefined" ? window.AudioContext || window.webkitAudioContext : void 0;
+    if (!AudioCtx) {
+      throw new Error("当前浏览器不支持 Web Audio 本地音频拼接");
+    }
+    const ctx = new AudioCtx();
+    const decodedCache = /* @__PURE__ */ new Map();
+    const chunks = [];
+    let totalSamples = 0;
+    let clipCount = 0;
+    const pushSilence = (ms) => {
+      const count = Math.max(0, Math.round(ms / 1e3 * sampleRate));
+      if (count > 0) {
+        chunks.push(new Float32Array(count));
+        totalSamples += count;
+      }
+    };
+    try {
+      for (let wi = 0; wi < items.length; wi++) {
+        if (options.signal?.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        const item = items[wi];
+        options.onProgress?.(wi, items.length, item.word);
+        const steps = buildWordPlaybackSteps(item, cfg);
+        for (let si = 0; si < steps.length; si++) {
+          if (options.signal?.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+          const step = steps[si];
+          if (step.kind === "think") {
+            pushSilence(step.durationMs || cfg.thinkGapMs);
+            continue;
+          }
+          if (!step.text || !step.lang) continue;
+          const cacheKey = `${step.lang}|${cfg.speakingRate}|${step.text}`;
+          let pcm = decodedCache.get(cacheKey) || null;
+          if (!pcm) {
+            const bytes = await options.fetchTtsBytes(step.text, step.lang, cfg.speakingRate);
+            if (bytes && bytes.byteLength > 0) {
+              const copyBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+              try {
+                const audioBuf = await ctx.decodeAudioData(copyBuf);
+                pcm = mixAudioBufferToMono(audioBuf, sampleRate);
+                decodedCache.set(cacheKey, pcm);
+              } catch {
+                pcm = null;
+              }
+            }
+          }
+          if (pcm && pcm.length > 0) {
+            chunks.push(pcm);
+            totalSamples += pcm.length;
+            clipCount += 1;
+          }
+          if (si < steps.length - 1 && steps[si + 1]?.kind !== "think") {
+            pushSilence(cfg.stepGapMs);
+          }
+        }
+        if (wi < items.length - 1) {
+          pushSilence(cfg.wordGapMs);
+        }
+      }
+      options.onProgress?.(items.length, items.length, "正在封装本地 WAV 音频…");
+    } finally {
+      try {
+        await ctx.close();
+      } catch {
+      }
+    }
+    if (totalSamples === 0) {
+      throw new Error("未能合成任何有效语音片段，请检查网络或切换语音引擎后重试");
+    }
+    const merged = new Float32Array(totalSamples);
+    let cursor = 0;
+    for (const c of chunks) {
+      merged.set(c, cursor);
+      cursor += c.length;
+    }
+    const wavBytes = encodePcm16Wav(merged, sampleRate);
+    const blob = new Blob([wavBytes.buffer], { type: "audio/wav" });
+    return {
+      blob,
+      durationSec: Math.round(totalSamples / sampleRate * 10) / 10,
+      wordCount: items.length,
+      clipCount
+    };
+  }
+
+  // src/shared/lookupHistory.ts
+  var lookupHistory_exports = {};
+  __export(lookupHistory_exports, {
+    DEFAULT_LOOKUP_HISTORY_MAX: () => DEFAULT_LOOKUP_HISTORY_MAX,
+    createLookupHistory: () => createLookupHistory,
+    enterFreshLookupSlot: () => enterFreshLookupSlot,
+    formatHistoryPreview: () => formatHistoryPreview,
+    getLookupHistoryMeta: () => getLookupHistoryMeta,
+    normalizeLookupHistoryKey: () => normalizeLookupHistoryKey,
+    pushLookupHistory: () => pushLookupHistory,
+    restoreLookupHistory: () => restoreLookupHistory,
+    stepLookupHistory: () => stepLookupHistory,
+    updateLookupHistorySnapshot: () => updateLookupHistorySnapshot
+  });
+  var DEFAULT_LOOKUP_HISTORY_MAX = 25;
+  function normalizeLookupHistoryKey(sourceText) {
+    return String(sourceText || "").trim().replace(/\s+/g, " ").toLowerCase();
+  }
+  function formatHistoryPreview(text, maxChars = 16) {
+    const compact = String(text || "").trim().replace(/\s+/g, " ");
+    if (!compact) return "";
+    const chars = Array.from(compact);
+    if (chars.length <= maxChars) return compact;
+    return `${chars.slice(0, maxChars).join("")}…`;
+  }
+  function createLookupHistory(maxSize = DEFAULT_LOOKUP_HISTORY_MAX) {
+    return {
+      entries: [],
+      index: -1,
+      maxSize: Math.max(2, Math.floor(maxSize) || DEFAULT_LOOKUP_HISTORY_MAX)
+    };
+  }
+  function pushLookupHistory(state, sourceText, snapshot, now = Date.now()) {
+    const cleanText = String(sourceText || "").trim();
+    const key = normalizeLookupHistoryKey(cleanText);
+    if (!key) return state;
+    const current = state.index >= 0 && state.index < state.entries.length ? state.entries[state.index] : null;
+    if (current && current.key === key) {
+      const nextEntries = state.entries.slice();
+      nextEntries[state.index] = {
+        key,
+        sourceText: cleanText,
+        snapshot,
+        updatedAt: now
+      };
+      return {
+        ...state,
+        entries: nextEntries
+      };
+    }
+    const head = state.index >= 0 ? state.entries.slice(0, Math.min(state.entries.length, state.index + 1)) : [];
+    const lastInHead = head.length > 0 ? head[head.length - 1] : null;
+    if (lastInHead && lastInHead.key === key) {
+      head[head.length - 1] = {
+        key,
+        sourceText: cleanText,
+        snapshot,
+        updatedAt: now
+      };
+      return {
+        ...state,
+        entries: head,
+        index: head.length - 1
+      };
+    }
+    head.push({
+      key,
+      sourceText: cleanText,
+      snapshot,
+      updatedAt: now
+    });
+    const overflow = head.length - state.maxSize;
+    const trimmed = overflow > 0 ? head.slice(overflow) : head;
+    return {
+      ...state,
+      entries: trimmed,
+      index: trimmed.length - 1
+    };
+  }
+  function enterFreshLookupSlot(state) {
+    if (state.entries.length === 0) return state;
+    return {
+      ...state,
+      index: state.entries.length
+    };
+  }
+  function updateLookupHistorySnapshot(state, sourceText, updater, now = Date.now()) {
+    const key = normalizeLookupHistoryKey(sourceText);
+    if (!key || state.index < 0 || state.index >= state.entries.length) {
+      return state;
+    }
+    const current = state.entries[state.index];
+    if (!current || current.key !== key) {
+      return state;
+    }
+    const nextEntries = state.entries.slice();
+    nextEntries[state.index] = {
+      ...current,
+      snapshot: updater(current.snapshot),
+      updatedAt: now
+    };
+    return {
+      ...state,
+      entries: nextEntries
+    };
+  }
+  function stepLookupHistory(state, delta) {
+    const targetIndex = state.index + delta;
+    if (targetIndex < 0 || targetIndex >= state.entries.length) {
+      return { state, entry: null };
+    }
+    const nextState = {
+      ...state,
+      index: targetIndex
+    };
+    return {
+      state: nextState,
+      entry: nextState.entries[targetIndex] ?? null
+    };
+  }
+  function getLookupHistoryMeta(state) {
+    const size = state.entries.length;
+    const index = state.index;
+    const canBack = index > 0 && index <= size;
+    const canForward = index >= 0 && index < size - 1;
+    const prevEntry = canBack ? state.entries[index - 1] : null;
+    const nextEntry = canForward ? state.entries[index + 1] : null;
+    const currentEntry = index >= 0 && index < size ? state.entries[index] : null;
+    return {
+      canBack,
+      canForward,
+      prevEntry,
+      nextEntry,
+      currentEntry,
+      backPreview: prevEntry ? formatHistoryPreview(prevEntry.sourceText) : "",
+      forwardPreview: nextEntry ? formatHistoryPreview(nextEntry.sourceText) : "",
+      size,
+      index
+    };
+  }
+  function restoreLookupHistory(raw, maxSize = DEFAULT_LOOKUP_HISTORY_MAX) {
+    const base = createLookupHistory(maxSize);
+    if (!raw || typeof raw !== "object") return base;
+    const obj = raw;
+    if (!Array.isArray(obj.entries)) return base;
+    const validEntries = [];
+    for (const item of obj.entries) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item;
+      const cleanText = String(rec.sourceText || "").trim();
+      const key = normalizeLookupHistoryKey(cleanText);
+      if (!key) continue;
+      validEntries.push({
+        key,
+        sourceText: cleanText,
+        snapshot: rec.snapshot,
+        updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : Date.now()
+      });
+    }
+    const trimmed = validEntries.length > base.maxSize ? validEntries.slice(validEntries.length - base.maxSize) : validEntries;
+    if (trimmed.length === 0) return base;
+    const rawIndex = typeof obj.index === "number" ? Math.floor(obj.index) : trimmed.length - 1;
+    const adjustedIndex = validEntries.length > base.maxSize ? rawIndex - (validEntries.length - base.maxSize) : rawIndex;
+    const clampedIndex = Math.max(0, Math.min(trimmed.length - 1, adjustedIndex));
+    return {
+      entries: trimmed,
+      index: clampedIndex,
+      maxSize: base.maxSize
+    };
+  }
+
+  // src/shared/defaultFavorite.ts
+  var defaultFavorite_exports = {};
+  __export(defaultFavorite_exports, {
+    PERSONAL_BOOK_ID: () => PERSONAL_BOOK_ID,
+    PERSONAL_BOOK_NAME: () => PERSONAL_BOOK_NAME,
+    PRESET_WORDBOOK_CATALOG: () => PRESET_WORDBOOK_CATALOG,
+    applyPresetBookOverride: () => applyPresetBookOverride,
+    getNextDefaultBookIdOnDelete: () => getNextDefaultBookIdOnDelete,
+    getPresetWordbookMeta: () => getPresetWordbookMeta,
+    isPresetWordbookId: () => isPresetWordbookId,
+    isWordInPresetBook: () => isWordInPresetBook,
+    normalizeFavoriteWordKey: () => normalizeFavoriteWordKey,
+    resolveDefaultFavoriteBookMeta: () => resolveDefaultFavoriteBookMeta,
+    resolveEffectiveDefaultBookId: () => resolveEffectiveDefaultBookId,
+    sanitizePresetOverride: () => sanitizePresetOverride,
+    toggleWordInPresetBookOverride: () => toggleWordInPresetBookOverride
+  });
+  var PERSONAL_BOOK_ID = "my-favorites";
+  var PERSONAL_BOOK_NAME = "我的生词本";
+  var PRESET_WORDBOOK_CATALOG = Object.freeze([
+    { id: "preset-primary", name: "小学核心词汇", category: "k12" },
+    { id: "preset-junior", name: "初中中考核心词", category: "k12" },
+    { id: "preset-senior", name: "高中高考核心词", category: "k12" },
+    { id: "preset-cet4", name: "大学英语四级 (CET-4)", category: "university" },
+    { id: "preset-cet6", name: "大学英语六级 (CET-6)", category: "university" },
+    { id: "preset-kaoyan", name: "考研英语核心词", category: "university" },
+    { id: "preset-toefl", name: "托福核心词汇 (TOEFL)", category: "abroad" },
+    { id: "preset-toefl-xdf", name: "新东方托福核心 · 词以类记", category: "abroad" },
+    { id: "preset-ielts", name: "雅思核心词汇 (IELTS)", category: "abroad" },
+    { id: "preset-gre", name: "GRE 红宝书精选", category: "abroad" },
+    { id: "preset-toeic", name: "托业商务全量词 (TOEIC)", category: "career" }
+  ]);
+  function normalizeFavoriteWordKey(text) {
+    return String(text || "").trim().replace(/^[\s"'`“”‘’.,!?;:()[\]{}<>]+|[\s"'`“”‘’.,!?;:()[\]{}<>]+$/g, "").replace(/\s+/g, " ").toLowerCase();
+  }
+  function getPresetWordbookMeta(bookId, extraPresetBooks) {
+    const clean = String(bookId || "").trim();
+    if (!clean) return null;
+    if (Array.isArray(extraPresetBooks)) {
+      const found = extraPresetBooks.find((b) => b && b.id === clean);
+      if (found) {
+        return {
+          id: found.id,
+          name: String(found.name || clean),
+          category: "preset"
+        };
+      }
+    }
+    const hit = PRESET_WORDBOOK_CATALOG.find((b) => b.id === clean);
+    return hit ? { ...hit } : null;
+  }
+  function isPresetWordbookId(bookId, extraPresetBooks) {
+    return getPresetWordbookMeta(bookId, extraPresetBooks) !== null;
+  }
+  function resolveEffectiveDefaultBookId(wantedId, customBooks = [], presetBooks = PRESET_WORDBOOK_CATALOG) {
+    const clean = String(wantedId || "").trim();
+    if (!clean || clean === PERSONAL_BOOK_ID) return PERSONAL_BOOK_ID;
+    if (Array.isArray(customBooks) && customBooks.some((b) => b && b.id === clean)) {
+      return clean;
+    }
+    if (Array.isArray(presetBooks) && presetBooks.some((b) => b && b.id === clean)) {
+      return clean;
+    }
+    if (PRESET_WORDBOOK_CATALOG.some((b) => b.id === clean)) {
+      return clean;
+    }
+    return PERSONAL_BOOK_ID;
+  }
+  function resolveDefaultFavoriteBookMeta(wantedId, customBooks = [], presetBooks = PRESET_WORDBOOK_CATALOG) {
+    const clean = String(wantedId || "").trim();
+    if (!clean || clean === PERSONAL_BOOK_ID) {
+      return { id: PERSONAL_BOOK_ID, name: PERSONAL_BOOK_NAME, kind: "personal" };
+    }
+    const custom = Array.isArray(customBooks) ? customBooks.find((b) => b && b.id === clean) : void 0;
+    if (custom) {
+      return {
+        id: custom.id,
+        name: String(custom.name || "自定义单词本"),
+        kind: "custom"
+      };
+    }
+    const preset = getPresetWordbookMeta(clean, presetBooks);
+    if (preset) {
+      return {
+        id: preset.id,
+        name: preset.name,
+        kind: "preset"
+      };
+    }
+    return { id: PERSONAL_BOOK_ID, name: PERSONAL_BOOK_NAME, kind: "personal" };
+  }
+  function sanitizePresetOverride(raw) {
+    const obj = raw && typeof raw === "object" ? raw : {};
+    const added = [];
+    const addedSeen = /* @__PURE__ */ new Set();
+    if (Array.isArray(obj.added)) {
+      for (const item of obj.added) {
+        const w = Array.isArray(item) ? String(item[0] || "").trim() : String(item || "").trim();
+        const ch = Array.isArray(item) ? String(item[1] || "划词收藏").trim() : "划词收藏";
+        const key = normalizeFavoriteWordKey(w);
+        if (!key || addedSeen.has(key)) continue;
+        addedSeen.add(key);
+        added.push([w, ch || "划词收藏"]);
+      }
+    }
+    const removed = [];
+    const removedSeen = /* @__PURE__ */ new Set();
+    if (Array.isArray(obj.removed)) {
+      for (const item of obj.removed) {
+        const key = normalizeFavoriteWordKey(item);
+        if (!key || removedSeen.has(key)) continue;
+        removedSeen.add(key);
+        removed.push(key);
+      }
+    }
+    return { added, removed };
+  }
+  function applyPresetBookOverride(baseWords, override) {
+    const clean = sanitizePresetOverride(override);
+    if (clean.added.length === 0 && clean.removed.length === 0) {
+      return Array.isArray(baseWords) ? baseWords.slice() : [];
+    }
+    const removedSet = new Set(clean.removed);
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const [w, ch] of clean.added) {
+      const key = normalizeFavoriteWordKey(w);
+      if (!key || removedSet.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      out.push([w, ch || "划词收藏"]);
+    }
+    for (const item of baseWords || []) {
+      const w = Array.isArray(item) ? item[0] : item;
+      const key = normalizeFavoriteWordKey(w);
+      if (!key || removedSet.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out;
+  }
+  function isWordInPresetBook(params) {
+    const key = normalizeFavoriteWordKey(params.word);
+    if (!key) return false;
+    const clean = sanitizePresetOverride(params.override);
+    if (clean.removed.includes(key)) return false;
+    if (clean.added.some(([w]) => normalizeFavoriteWordKey(w) === key)) return true;
+    return Boolean(params.baseHasWord);
+  }
+  function toggleWordInPresetBookOverride(params) {
+    const cleanWord = String(params.word || "").trim();
+    const key = normalizeFavoriteWordKey(cleanWord);
+    const current = sanitizePresetOverride(params.override);
+    if (!key) {
+      return {
+        saved: false,
+        nextOverride: current.added.length > 0 || current.removed.length > 0 ? current : null
+      };
+    }
+    const currentlyPresent = isWordInPresetBook({
+      word: cleanWord,
+      baseHasWord: params.baseHasWord,
+      override: current
+    });
+    let nextAdded = current.added.filter(([w]) => normalizeFavoriteWordKey(w) !== key);
+    let nextRemoved = current.removed.filter((k) => k !== key);
+    let saved;
+    if (currentlyPresent) {
+      saved = false;
+      if (params.baseHasWord) {
+        nextRemoved = [...nextRemoved, key];
+      }
+    } else {
+      saved = true;
+      if (!params.baseHasWord) {
+        const ch = String(params.chapter || "划词收藏").trim().slice(0, 28) || "划词收藏";
+        nextAdded = [[cleanWord, ch], ...nextAdded];
+      }
+    }
+    const isEmpty = nextAdded.length === 0 && nextRemoved.length === 0;
+    return {
+      saved,
+      nextOverride: isEmpty ? null : { added: nextAdded, removed: nextRemoved }
+    };
+  }
+  function getNextDefaultBookIdOnDelete(currentDefaultId, deletedBookId) {
+    const cur = String(currentDefaultId || "").trim() || PERSONAL_BOOK_ID;
+    if (cur === deletedBookId) return PERSONAL_BOOK_ID;
+    return cur;
+  }
+
   // src/shared/coreBundleEntry.ts
   var LuminaCore = {
-    version: "2.1.10",
+    version: "2.1.19",
     fsrs: fsrs_exports,
     lemma: lemma_exports,
     pdfLayout: columnLayout_exports,
     streaming: sseParser_exports,
     db: luminaDb_exports,
     markdown: markdown_exports,
-    exporter: export_exports
+    exporter: export_exports,
+    earTraining: earTraining_exports,
+    lookupHistory: lookupHistory_exports,
+    defaultFavorite: defaultFavorite_exports
   };
   if (typeof globalThis !== "undefined") {
     globalThis.LuminaCore = LuminaCore;

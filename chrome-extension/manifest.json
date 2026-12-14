@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Lumina Translate — 划词与双语文档翻译",
   "short_name": "Lumina",
-  "version": "2.1.10",
+  "version": "2.1.19",
   "description": "轻量清晰的划词与文档双语对照翻译插件，内置免费必应与 Google 翻译、微软 Edge 神经语音、流式输出与自定义 OpenAI 兼容通道、双栏 PDF 智能对照、FSRS 动态间隔背词、11 大离线考试词书与 38,600+ 词 IndexedDB 离线词典。",
   "permissions": [
     "storage",
@@ -14,9 +14,17 @@
     "declarativeNetRequest"
   ],
   "host_permissions": [
-    "https://*/*",
-    "http://*/*"
+    "<all_urls>"
   ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "edge_tts_headers",
+        "enabled": true,
+        "path": "edge-tts-rules.json"
+      }
+    ]
+  },
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

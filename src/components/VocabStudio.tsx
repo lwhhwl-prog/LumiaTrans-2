@@ -213,6 +213,7 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
   const [bookNameDraft, setBookNameDraft] = useState('');
   const [bookCategoryDraft, setBookCategoryDraft] = useState<WordbookCategory>('custom');
   const [bookDescDraft, setBookDescDraft] = useState('');
+  const [bookSetDefaultDraft, setBookSetDefaultDraft] = useState(false);
   const [bookSaving, setBookSaving] = useState(false);
   const [confirmDeleteBookId, setConfirmDeleteBookId] = useState<string | null>(null);
 
@@ -238,6 +239,11 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
   const activeBook = useMemo(
     () => books.find((b) => b.id === activeBookId) || books[0] || null,
     [books, activeBookId],
+  );
+
+  const defaultFavoriteBook = useMemo(
+    () => books.find((b) => b.id === defaultFavoriteBookId) || books[0] || null,
+    [books, defaultFavoriteBookId],
   );
 
   const lastEmittedQueryRef = useRef<string>(`1|all|all||${prefs.sortBy}`);
@@ -575,6 +581,7 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
     setBookNameDraft('');
     setBookCategoryDraft('custom');
     setBookDescDraft('');
+    setBookSetDefaultDraft(false);
   };
 
   const openEditBookModal = (book: WordbookSummary) => {
@@ -583,6 +590,7 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
     setBookNameDraft(book.name);
     setBookCategoryDraft(book.category);
     setBookDescDraft(book.description);
+    setBookSetDefaultDraft(book.id === defaultFavoriteBookId);
   };
 
   const handleSaveBookModal = async (e: React.FormEvent) => {
@@ -596,16 +604,28 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
           name: cleanName,
           category: bookCategoryDraft,
           description: bookDescDraft.trim(),
-          setAsDefault: false,
+          setAsDefault: bookSetDefaultDraft,
         });
-        showNotice(`已创建单词本「${cleanName}」，点击词本卡片上的书签图标可设为默认收藏`);
+        showNotice(
+          bookSetDefaultDraft
+            ? `已创建单词本「${cleanName}」并设为默认收藏词本`
+            : `已创建单词本「${cleanName}」，点击卡片上的「设为默认」可切换默认收藏`,
+        );
       } else if (bookModalMode === 'edit' && editingBookId) {
         await onUpdateBook(editingBookId, {
           name: cleanName,
           category: bookCategoryDraft,
           description: bookDescDraft.trim(),
         });
-        showNotice(`已更新单词本「${cleanName}」`);
+        const shouldSetDefault = bookSetDefaultDraft && editingBookId !== defaultFavoriteBookId;
+        if (shouldSetDefault) {
+          onSetDefaultFavoriteBook(editingBookId);
+        }
+        showNotice(
+          shouldSetDefault
+            ? `已更新单词本「${cleanName}」并设为默认收藏词本`
+            : `已更新单词本「${cleanName}」`,
+        );
       }
       setBookModalMode(null);
     } catch (err) {
@@ -861,7 +881,10 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                   词书管理书架
                 </span>
                 <span className="text-[12px] text-[#535C56] truncate">
-                  {books.length} 本词书 · 覆盖个人生词 / 中小学 / 四六级考研 / 托福 GRE / 托业职场
+                  {books.length} 本词书 · 默认收藏：
+                  <strong className="font-semibold text-[#1E4D3B]">
+                    {defaultFavoriteBook?.name || '我的生词本'}
+                  </strong>
                 </span>
               </span>
               <span className="text-[12px] text-[#7B847E] whitespace-nowrap shrink-0">
@@ -962,16 +985,18 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                           }}
                           className={`group relative rounded-xl px-4 py-3 text-left transition-all cursor-pointer border ${
                             isSelected
-                              ? 'bg-[#EAF3EE] border-[#1E4D3B]/40 shadow-[0_4px_14px_-6px_rgba(30,77,59,0.2)]'
-                              : 'bg-white border-[#1E342A]/10 hover:border-[#1E4D3B]/30 hover:bg-[#FFFEFA]'
+                              ? 'bg-[#EAF3EE] border-[#1E4D3B]/45 shadow-[0_4px_14px_-6px_rgba(30,77,59,0.22)]'
+                              : isDefaultFav
+                                ? 'bg-[#F8FBF9] border-[#1E4D3B]/35 hover:border-[#1E4D3B]/50 hover:bg-[#F1F8F4]'
+                                : 'bg-white border-[#1E342A]/10 hover:border-[#1E4D3B]/30 hover:bg-[#FFFEFA]'
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0">
                                 <span
                                   className={`text-[14px] font-semibold truncate ${
-                                    isSelected ? 'text-[#1E4D3B]' : 'text-[#1F2421]'
+                                    isSelected || isDefaultFav ? 'text-[#1E4D3B]' : 'text-[#1F2421]'
                                   }`}
                                 >
                                   {book.name}
@@ -979,15 +1004,12 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                               </div>
                               <p className="mt-0.5 text-[11.5px] text-[#535C56] truncate">
                                 {book.stageLabel} · {CATEGORY_LABELS[book.category]}
-                                {isDefaultFav && (
-                                  <span className="ml-1.5 font-semibold text-[#1E4D3B]">· 默认收藏</span>
-                                )}
                               </p>
                             </div>
 
-                            {/* Book management actions */}
+                            {/* Default-favorite status / 1-click toggle (always visible on EVERY wordbook card) */}
                             <div
-                              className="flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100 transition-opacity"
+                              className="flex items-center gap-1 shrink-0"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <button
@@ -995,27 +1017,50 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                                 onClick={() => {
                                   if (!isDefaultFav) {
                                     onSetDefaultFavoriteBook(book.id);
-                                    showNotice(`默认收藏词本已设为「${book.name}」，划词收藏将自动收入该词本`);
+                                    showNotice(`默认收藏词本已设为「${book.name}」，划词收藏与快捷键 S 将自动收入该词本`);
                                   }
                                 }}
-                                className={`p-1 rounded-md transition-all cursor-pointer ${
+                                className={`h-6 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium border transition-all whitespace-nowrap shrink-0 ${
                                   isDefaultFav
-                                    ? 'text-[#1E4D3B]'
-                                    : 'text-[#9AA39D] hover:text-[#1E4D3B] hover:bg-[#EAF3EE]'
+                                    ? 'bg-[#1E4D3B]/10 text-[#1E4D3B] border-[#1E4D3B]/30 font-semibold cursor-default'
+                                    : 'bg-[#FAF8F3] text-[#535C56] border-[#1E342A]/14 hover:bg-[#EAF3EE] hover:text-[#1E4D3B] hover:border-[#1E4D3B]/35 cursor-pointer'
                                 }`}
-                                title={isDefaultFav ? '当前默认收藏词本' : '设为默认收藏词本（划词自动收入此词本）'}
-                                aria-label={isDefaultFav ? `${book.name} 是默认收藏词本` : `将 ${book.name} 设为默认收藏词本`}
+                                title={
+                                  isDefaultFav
+                                    ? '当前默认收藏词本（划词收藏与快捷键 S 自动收入此词本）'
+                                    : `将「${book.name}」设为默认收藏词本`
+                                }
+                                aria-label={
+                                  isDefaultFav
+                                    ? `${book.name} 当前是默认收藏词本`
+                                    : `将 ${book.name} 设为默认收藏词本`
+                                }
                                 aria-pressed={isDefaultFav}
                               >
                                 <Bookmark
-                                  className={`w-3.5 h-3.5 transition-transform duration-150 ${isDefaultFav ? 'fill-[#1E4D3B]' : ''}`}
+                                  className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                                    isDefaultFav ? 'fill-[#1E4D3B] text-[#1E4D3B]' : ''
+                                  }`}
                                   aria-hidden="true"
                                 />
+                                <span>{isDefaultFav ? '默认收藏' : '设为默认'}</span>
                               </button>
+                            </div>
+                          </div>
+
+                          <div className="mt-1.5 flex items-center justify-between gap-2 min-h-[20px]">
+                            <p className="text-[12px] text-[#535C56] line-clamp-1 min-w-0 flex-1">
+                              {book.description || `${book.stageLabel}词表`}
+                            </p>
+                            {/* Secondary management actions */}
+                            <div
+                              className="flex items-center gap-0.5 shrink-0 opacity-65 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               <button
                                 type="button"
                                 onClick={() => openEditBookModal(book)}
-                                className="p-1 rounded-md text-[#7B847E] hover:text-[#1E4D3B] transition-colors cursor-pointer"
+                                className="p-1 rounded-md text-[#7B847E] hover:text-[#1E4D3B] hover:bg-[#1E4D3B]/[0.06] transition-colors cursor-pointer"
                                 title="重命名或编辑词本简介"
                                 aria-label={`编辑 ${book.name}`}
                               >
@@ -1028,7 +1073,7 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                                     await onResetBookProgress(book.id);
                                     showNotice(`已重置「${book.name}」的学习进度`);
                                   }}
-                                  className="p-1 rounded-md text-[#7B847E] hover:text-[#C2781E] transition-colors cursor-pointer"
+                                  className="p-1 rounded-md text-[#7B847E] hover:text-[#C2781E] hover:bg-[#C2781E]/[0.08] transition-colors cursor-pointer"
                                   title="重置本词书复习进度"
                                   aria-label={`重置 ${book.name} 进度`}
                                 >
@@ -1040,11 +1085,16 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                                   <button
                                     type="button"
                                     onClick={async () => {
+                                      const wasDefault = book.id === defaultFavoriteBookId;
                                       setConfirmDeleteBookId(null);
                                       await onDeleteBook(book.id);
-                                      showNotice(`已删除自定义词本「${book.name}」`);
+                                      showNotice(
+                                        wasDefault
+                                          ? `已删除自定义词本「${book.name}」，默认收藏已自动恢复为「我的生词本」`
+                                          : `已删除自定义词本「${book.name}」`,
+                                      );
                                     }}
-                                    className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-[#B83A32] hover:bg-[#FBECEB] cursor-pointer whitespace-nowrap"
+                                    className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-[#B83A32] bg-[#FBECEB] hover:bg-[#F7DBD9] cursor-pointer whitespace-nowrap"
                                   >
                                     确认删
                                   </button>
@@ -1052,7 +1102,7 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteBookId(book.id)}
-                                    className="p-1 rounded-md text-[#7B847E] hover:text-[#B83A32] transition-colors cursor-pointer"
+                                    className="p-1 rounded-md text-[#7B847E] hover:text-[#B83A32] hover:bg-[#B83A32]/[0.08] transition-colors cursor-pointer"
                                     title="删除此自定义词本"
                                     aria-label={`删除 ${book.name}`}
                                   >
@@ -1062,12 +1112,6 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                               )}
                             </div>
                           </div>
-
-                          {book.description && (
-                            <p className="mt-1.5 text-[12px] text-[#535C56] line-clamp-1">
-                              {book.description}
-                            </p>
-                          )}
 
                           {/* Bottom counts + thin forest-green progress hairline */}
                           <div className="mt-2.5 flex items-center justify-between text-[11.5px] text-[#535C56] tabular-nums">
@@ -1227,7 +1271,7 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
           <div className="px-5 sm:px-6 py-4 space-y-3.5 bg-white">
             {/* Active Book Title & Source Meta */}
             {activeBook && (
-              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                 <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 min-w-0">
                   <h3 className="font-display text-[17px] font-semibold tracking-[-0.02em] text-[#1F2421]">
                     {activeBook.name}
@@ -1247,8 +1291,38 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                 <div className="flex items-center gap-3 text-[12px] text-[#535C56] shrink-0">
                   <button
                     type="button"
+                    onClick={() => {
+                      if (activeBook.id !== defaultFavoriteBookId) {
+                        onSetDefaultFavoriteBook(activeBook.id);
+                        showNotice(`默认收藏词本已设为「${activeBook.name}」，划词收藏与快捷键 S 将自动收入该词本`);
+                      }
+                    }}
+                    aria-pressed={activeBook.id === defaultFavoriteBookId}
+                    title={
+                      activeBook.id === defaultFavoriteBookId
+                        ? '当前词本已是默认收藏词本（划词与快捷键 S 自动收入）'
+                        : `将「${activeBook.name}」设为默认收藏词本`
+                    }
+                    className={`h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[12px] font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                      activeBook.id === defaultFavoriteBookId
+                        ? 'bg-[#EAF3EE] text-[#1E4D3B] border-[#1E4D3B]/30 font-semibold cursor-default'
+                        : 'bg-[#FAF8F3] text-[#48524C] border-[#1E342A]/14 hover:bg-[#EAF3EE] hover:text-[#1E4D3B] hover:border-[#1E4D3B]/35 cursor-pointer'
+                    }`}
+                  >
+                    <Bookmark
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        activeBook.id === defaultFavoriteBookId ? 'fill-[#1E4D3B] text-[#1E4D3B]' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {activeBook.id === defaultFavoriteBookId ? '当前默认收藏' : '设为默认收藏'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openEditBookModal(activeBook)}
-                    className="hover:text-[#1E4D3B] transition-colors cursor-pointer"
+                    className="hover:text-[#1E4D3B] transition-colors cursor-pointer whitespace-nowrap"
                   >
                     编辑词本
                   </button>
@@ -1714,6 +1788,26 @@ export const VocabStudio: React.FC<VocabStudioProps> = ({
                   placeholder="记录适用考试、学习目标或词汇来源…"
                   className="w-full px-3 py-2 rounded-xl text-[13px] bg-white border border-[#1E342A]/15 text-[#1F2421] placeholder:text-[#8E9691] focus:outline-none focus:border-[#1E4D3B] resize-none"
                 />
+              </label>
+
+              <label className="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={bookSetDefaultDraft}
+                  disabled={bookModalMode === 'edit' && editingBookId === defaultFavoriteBookId}
+                  onChange={(e) => setBookSetDefaultDraft(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-[#1E4D3B] cursor-pointer disabled:opacity-60"
+                />
+                <span className="text-[12.5px] leading-snug text-[#48524C]">
+                  <span className="font-semibold text-[#1F2421]">
+                    {bookModalMode === 'edit' && editingBookId === defaultFavoriteBookId
+                      ? '当前已是默认收藏词本'
+                      : '设为默认收藏词本'}
+                  </span>
+                  <span className="block text-[11.5px] text-[#7B847E] mt-0.5">
+                    网页划词收藏与快捷键 S 将自动收入此词本
+                  </span>
+                </span>
               </label>
             </div>
 

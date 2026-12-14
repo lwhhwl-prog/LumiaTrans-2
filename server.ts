@@ -33,6 +33,7 @@ const EXTENSION_DIR = path.resolve(process.cwd(), 'chrome-extension');
 
 const ALLOWED_EXTENSION_FILES = [
   'manifest.json',
+  'edge-tts-rules.json',
   'config-defaults.js',
   'lumina-core.js',
   'doc-parser.js',
@@ -54,8 +55,8 @@ const ALLOWED_EXTENSION_FILES = [
 
 const VENDOR_BUNDLE_SOURCES: ReadonlyArray<{ zipPath: string; diskPath: string; storeOnly?: boolean }> = [
   { zipPath: 'vendor/jszip.min.js', diskPath: path.resolve(process.cwd(), 'node_modules/jszip/dist/jszip.min.js') },
-  { zipPath: 'vendor/pdf.min.mjs', diskPath: path.resolve(process.cwd(), 'node_modules/pdfjs-dist/build/pdf.min.mjs') },
-  { zipPath: 'vendor/pdf.worker.min.mjs', diskPath: path.resolve(process.cwd(), 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs') },
+  { zipPath: 'vendor/pdf.min.mjs', diskPath: path.resolve(process.cwd(), 'node_modules/pdfjs-dist/legacy/build/pdf.min.mjs') },
+  { zipPath: 'vendor/pdf.worker.min.mjs', diskPath: path.resolve(process.cwd(), 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs') },
   { zipPath: 'vendor/katex/katex.min.js', diskPath: path.resolve(process.cwd(), 'node_modules/katex/dist/katex.min.js') },
   { zipPath: 'vendor/katex/katex.min.css', diskPath: path.resolve(process.cwd(), 'node_modules/katex/dist/katex.min.css') },
 ];
@@ -63,19 +64,42 @@ const VENDOR_BUNDLE_SOURCES: ReadonlyArray<{ zipPath: string; diskPath: string; 
 let cachedVendorZipEntries: PreparedZipEntry[] | null = null;
 async function getVendorPreparedZipEntries(): Promise<PreparedZipEntry[]> {
   if (cachedVendorZipEntries) return cachedVendorZipEntries;
+  const extraSources: Array<{ zipPath: string; diskPath: string; storeOnly?: boolean }> = [];
   const katexFontsDir = path.resolve(process.cwd(), 'node_modules/katex/dist/fonts');
-  const fontSources: Array<{ zipPath: string; diskPath: string; storeOnly?: boolean }> = [];
   if (fs.existsSync(katexFontsDir)) {
     const fontFiles = fs.readdirSync(katexFontsDir).filter((f) => f.endsWith('.woff2')).sort();
     for (const fontFile of fontFiles) {
-      fontSources.push({
+      extraSources.push({
         zipPath: `vendor/katex/fonts/${fontFile}`,
         diskPath: path.join(katexFontsDir, fontFile),
         storeOnly: true,
       });
     }
   }
-  const allSources = [...VENDOR_BUNDLE_SOURCES, ...fontSources];
+  const pdfCmapsDir = path.resolve(process.cwd(), 'node_modules/pdfjs-dist/cmaps');
+  if (fs.existsSync(pdfCmapsDir)) {
+    const cmapFiles = fs.readdirSync(pdfCmapsDir).filter((f) => f.endsWith('.bcmap')).sort();
+    for (const cmapFile of cmapFiles) {
+      extraSources.push({
+        zipPath: `vendor/pdfjs/cmaps/${cmapFile}`,
+        diskPath: path.join(pdfCmapsDir, cmapFile),
+      });
+    }
+  }
+  const pdfStdFontsDir = path.resolve(process.cwd(), 'node_modules/pdfjs-dist/standard_fonts');
+  if (fs.existsSync(pdfStdFontsDir)) {
+    const stdFontFiles = fs
+      .readdirSync(pdfStdFontsDir)
+      .filter((f) => fs.statSync(path.join(pdfStdFontsDir, f)).isFile())
+      .sort();
+    for (const fontFile of stdFontFiles) {
+      extraSources.push({
+        zipPath: `vendor/pdfjs/standard_fonts/${fontFile}`,
+        diskPath: path.join(pdfStdFontsDir, fontFile),
+      });
+    }
+  }
+  const allSources = [...VENDOR_BUNDLE_SOURCES, ...extraSources];
   const loaded = await Promise.all(
     allSources.map(async (entry) => {
       const [buf, stat] = await Promise.all([
@@ -568,13 +592,81 @@ async function getBingWebSession(forceRefresh = false): Promise<BingWebSession> 
   }
 }
 
+const BING_EDGE_TRANSLATE_URL = 'https://edge.microsoft.com/translate/translatetext';
+
+async function callBingEdgeTranslateBatch(texts: string[], targetLang: string): Promise<string[]> {
+  if (texts.length === 0) return [];
+  const to = targetLang.startsWith('zh') ? 'zh-Hans' : 'en';
+  const url = `${BING_EDGE_TRANSLATE_URL}?from=&to=${encodeURIComponent(to)}&isEnterpriseClient=false`;
+
+  // Split into safe chunks (<= 20 items and <= 6,000 chars per request)
+  const chunks: Array<{ startIdx: number; items: string[] }> = [];
+  let curItems: string[] = [];
+  let curChars = 0;
+  let curStart = 0;
+  for (let i = 0; i < texts.length; i++) {
+    const t = texts[i];
+    if (curItems.length > 0 && (curItems.length >= 20 || curChars + t.length > 6000)) {
+      chunks.push({ startIdx: curStart, items: curItems });
+      curItems = [];
+      curChars = 0;
+      curStart = i;
+    }
+    curItems.push(t);
+    curChars += t.length;
+  }
+  if (curItems.length > 0) {
+    chunks.push({ startIdx: curStart, items: curItems });
+  }
+
+  const out = new Array<string>(texts.length);
+  const concurrency = Math.min(3, chunks.length);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < chunks.length) {
+      const chunk = chunks[cursor++];
+      const resp = await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'User-Agent': BING_WEB_UA,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(chunk.items),
+        },
+        12_000,
+      );
+      if (!resp.ok) {
+        throw new Error(`必应翻译接口返回 HTTP ${resp.status}`);
+      }
+      const raw = (await resp.json()) as unknown;
+      if (!Array.isArray(raw) || raw.length !== chunk.items.length) {
+        throw new Error('必应翻译未返回有效译文');
+      }
+      for (let j = 0; j < chunk.items.length; j++) {
+        const entry = raw[j] as { translations?: Array<{ text?: string }> } | undefined;
+        const translated = entry?.translations?.[0]?.text?.trim();
+        if (!translated && chunk.items[j].trim()) {
+          throw new Error('必应翻译未返回有效译文');
+        }
+        out[chunk.startIdx + j] = translated || '';
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return out;
+}
+
 async function callBingWebTranslate(text: string, targetLang: string): Promise<string> {
   const to = targetLang.startsWith('zh') ? 'zh-Hans' : 'en';
 
   const requestOnce = async (forceRefresh: boolean): Promise<{ ok: boolean; status: number; translated?: string; errMsg?: string }> => {
     const session = await getBingWebSession(forceRefresh);
     session.count += 1;
-    const url = `${session.baseOrigin}/ttranslatev3?isVertical=1&IG=${encodeURIComponent(session.ig)}&IID=${encodeURIComponent(`${session.iid}.${session.count}`)}`;
+    const url = `${session.baseOrigin}/ttranslatev3?isVertical=1&IG=${encodeURIComponent(session.ig)}&IID=${encodeURIComponent(session.iid)}&SFX=${session.count}`;
     const body = new URLSearchParams({
       fromLang: 'auto-detect',
       text,
@@ -627,24 +719,42 @@ async function callBingWebTranslate(text: string, targetLang: string): Promise<s
 }
 
 async function callBingTranslate(text: string, targetLang: string): Promise<string> {
+  try {
+    const [translated] = await callBingEdgeTranslateBatch([text], targetLang);
+    if (translated) return translated;
+  } catch (edgeErr) {
+    try {
+      return await callBingWebTranslate(text, targetLang);
+    } catch {
+      throw edgeErr;
+    }
+  }
   return callBingWebTranslate(text, targetLang);
 }
 
 async function callBingTranslateBatch(texts: string[], targetLang: string): Promise<string[]> {
   if (texts.length === 0) return [];
-  await getBingWebSession(false);
-  const out = new Array<string>(texts.length);
-  const concurrency = Math.min(4, texts.length);
-  let cursor = 0;
+  try {
+    return await callBingEdgeTranslateBatch(texts, targetLang);
+  } catch (edgeErr) {
+    try {
+      await getBingWebSession(false);
+      const out = new Array<string>(texts.length);
+      const concurrency = Math.min(4, texts.length);
+      let cursor = 0;
 
-  const worker = async () => {
-    while (cursor < texts.length) {
-      const idx = cursor++;
-      out[idx] = await callBingWebTranslate(texts[idx], targetLang);
+      const worker = async () => {
+        while (cursor < texts.length) {
+          const idx = cursor++;
+          out[idx] = await callBingWebTranslate(texts[idx], targetLang);
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      return out;
+    } catch {
+      throw edgeErr;
     }
-  };
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return out;
+  }
 }
 
 async function callGoogleFreeTranslate(text: string, targetLang: string): Promise<string> {
@@ -4933,9 +5043,9 @@ async function startServer() {
     try {
       const manifestFile = await readExtensionFileCached('manifest.json');
       const m = JSON.parse(manifestFile.content) as { version?: string };
-      return m.version || '2.1.10';
+      return m.version || '2.1.11';
     } catch {
-      return '2.1.10';
+      return '2.1.11';
     }
   };
 
@@ -4995,6 +5105,20 @@ async function startServer() {
       res.status(500).json({ error: message });
     }
   });
+
+  // Serve PDF.js CJK CMaps & standard fonts locally for zero-upload offline PDF parsing
+  app.use(
+    '/pdfjs/cmaps',
+    express.static(path.resolve(process.cwd(), 'node_modules/pdfjs-dist/cmaps'), {
+      maxAge: '7d',
+    }),
+  );
+  app.use(
+    '/pdfjs/standard_fonts',
+    express.static(path.resolve(process.cwd(), 'node_modules/pdfjs-dist/standard_fonts'), {
+      maxAge: '7d',
+    }),
+  );
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

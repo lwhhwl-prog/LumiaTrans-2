@@ -34,7 +34,7 @@ function walkFiles(dir: string, relBase = ''): string[] {
 function main() {
   const manifestRaw = fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf-8');
   const manifest = JSON.parse(manifestRaw) as { version?: string };
-  const version = manifest.version || '2.1.10';
+  const version = manifest.version || '2.1.11';
 
   const relFiles = walkFiles(EXT_DIR);
   const entries: PreparedZipEntry[] = [];

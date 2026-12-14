@@ -126,6 +126,7 @@ interface DocumentReaderProps {
     targetBookId?: string,
     isCurrentlyInBook?: boolean,
   ) => void;
+  onSetDefaultFavoriteBook?: (bookId: string) => void;
   onRecordReaderLookup?: (word: string) => void;
   onInspectInDict?: (word: string) => void;
 }
@@ -605,6 +606,7 @@ export const DocumentReader = React.memo(function DocumentReader({
   wordbooks = [],
   defaultTargetBookId = 'my-favorites',
   onToggleVocabEntry,
+  onSetDefaultFavoriteBook,
   onRecordReaderLookup,
   onInspectInDict,
 }: DocumentReaderProps) {
@@ -2739,11 +2741,11 @@ export const DocumentReader = React.memo(function DocumentReader({
                     </button>
                   )}
                   {readerBookMenuOpen && wordbooks.length > 0 && (
-                    <div className="crystal-popover absolute right-0 top-8 z-40 w-52 rounded-2xl p-2 text-[12px]">
+                    <div className="crystal-popover absolute right-0 top-8 z-40 w-60 rounded-2xl p-2 text-[12px]">
                       <div className="px-2 py-1 text-[10.5px] font-medium text-slate-400 dark:text-slate-500">
                         收藏到单词本
                       </div>
-                      <div className="max-h-48 overflow-y-auto crystal-scroll divide-y divide-slate-900/[0.05] dark:divide-white/[0.06]">
+                      <div className="max-h-52 overflow-y-auto crystal-scroll divide-y divide-slate-900/[0.05] dark:divide-white/[0.06]">
                         {sortedReaderWordbooks.map((book) => {
                           const memberIds = explainCard.data?.dictInfo?.inBooks?.map((b) => b.id) || [];
                           const key = normalizeVocabKey(readerExplainVocabCandidate.word);
@@ -2752,29 +2754,46 @@ export const DocumentReader = React.memo(function DocumentReader({
                             (book.id === defaultTargetBookId && Boolean(vocabSavedIds?.has(key)));
                           const isDefaultBook = book.id === defaultTargetBookId;
                           return (
-                            <button
+                            <div
                               key={book.id}
-                              type="button"
-                              onClick={() => {
-                                handleReaderBookToggle(book.id);
-                                setReaderBookMenuOpen(false);
-                              }}
-                              className="w-full px-2 py-1.5 flex items-center justify-between gap-2 text-left rounded-lg hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                              className="group/row flex items-center gap-1 rounded-lg hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.06] transition-colors"
                             >
-                              <span className="min-w-0 flex items-center gap-1.5 truncate">
-                                <span className="truncate text-slate-700 dark:text-slate-200">{book.name}</span>
-                                {isDefaultBook && (
-                                  <span className="text-[10px] font-medium text-[#0071e3] dark:text-[#60aeff] shrink-0">
-                                    默认
-                                  </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleReaderBookToggle(book.id);
+                                  setReaderBookMenuOpen(false);
+                                }}
+                                className="flex-1 min-w-0 px-2 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+                              >
+                                <span className="min-w-0 flex items-center gap-1.5 truncate">
+                                  <span className="truncate text-slate-700 dark:text-slate-200">{book.name}</span>
+                                  {isDefaultBook && (
+                                    <span className="text-[10px] font-semibold text-[#0071e3] dark:text-[#60aeff] shrink-0">
+                                      默认
+                                    </span>
+                                  )}
+                                </span>
+                                {isInBook ? (
+                                  <Check className="w-3.5 h-3.5 text-[#0071e3] dark:text-[#60aeff] shrink-0" />
+                                ) : (
+                                  <span className="text-[10.5px] text-slate-400 shrink-0 tabular-nums">{book.totalCount}</span>
                                 )}
-                              </span>
-                              {isInBook ? (
-                                <Check className="w-3.5 h-3.5 text-[#0071e3] dark:text-[#60aeff] shrink-0" />
-                              ) : (
-                                <span className="text-[10.5px] text-slate-400 shrink-0 tabular-nums">{book.totalCount}</span>
+                              </button>
+                              {!isDefaultBook && onSetDefaultFavoriteBook && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSetDefaultFavoriteBook(book.id);
+                                  }}
+                                  title={`将「${book.name}」设为默认收藏词本`}
+                                  className="mr-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium text-slate-400 hover:text-[#0071e3] hover:bg-[#0071e3]/10 dark:hover:text-[#60aeff] dark:hover:bg-[#60aeff]/15 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  设为默认
+                                </button>
                               )}
-                            </button>
+                            </div>
                           );
                         })}
                       </div>

@@ -25,6 +25,14 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const pdfjsRoot = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist');
+          for (const sub of ['cmaps', 'standard_fonts']) {
+            const srcSub = path.join(pdfjsRoot, sub);
+            const distSub = path.join(distDir, 'pdfjs', sub);
+            if (fs.existsSync(distDir) && fs.existsSync(srcSub)) {
+              fs.cpSync(srcSub, distSub, {recursive: true, force: true});
+            }
+          }
         },
       },
     ],
@@ -32,6 +40,17 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'motion/react',
+        'lucide-react',
+        'katex',
+        'jszip',
+        'pdfjs-dist/legacy/build/pdf.mjs',
+      ],
     },
     build: {
       target: 'es2022',

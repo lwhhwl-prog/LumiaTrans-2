@@ -2,6 +2,84 @@ let currentSettings = { ...globalThis.LUMINA_DEFAULTS };
 let lastResult = null;
 let audioPlayer = null;
 let popupTranslateSeq = 0;
+let activePopupStreamPort = null;
+
+const POPUP_HISTORY_KEY = 'luminaPopupLookupHistory';
+const POPUP_HISTORY_MAX = 25;
+
+function getPopupHistoryApi() {
+  const core = globalThis.LuminaCore && globalThis.LuminaCore.lookupHistory;
+  if (core) return core;
+  const norm = (t) => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const preview = (t, max = 16) => {
+    const c = String(t || '').trim().replace(/\s+/g, ' ');
+    const arr = Array.from(c);
+    return arr.length <= max ? c : `${arr.slice(0, max).join('')}…`;
+  };
+  return {
+    createLookupHistory: (maxSize = POPUP_HISTORY_MAX) => ({ entries: [], index: -1, maxSize }),
+    restoreLookupHistory: (raw, maxSize = POPUP_HISTORY_MAX) => {
+      if (!raw || !Array.isArray(raw.entries) || raw.entries.length === 0) {
+        return { entries: [], index: -1, maxSize };
+      }
+      const entries = raw.entries.slice(-maxSize);
+      const index = Math.max(0, Math.min(entries.length - 1, Number(raw.index) || entries.length - 1));
+      return { entries, index, maxSize };
+    },
+    pushLookupHistory: (st, sourceText, snapshot, now = Date.now()) => {
+      const clean = String(sourceText || '').trim();
+      const key = norm(clean);
+      if (!key) return st;
+      const cur = st.index >= 0 && st.index < st.entries.length ? st.entries[st.index] : null;
+      if (cur && cur.key === key) {
+        const next = st.entries.slice();
+        next[st.index] = { key, sourceText: clean, snapshot, updatedAt: now };
+        return { ...st, entries: next };
+      }
+      const head = st.index >= 0 ? st.entries.slice(0, st.index + 1) : [];
+      head.push({ key, sourceText: clean, snapshot, updatedAt: now });
+      const trimmed = head.length > st.maxSize ? head.slice(head.length - st.maxSize) : head;
+      return { ...st, entries: trimmed, index: trimmed.length - 1 };
+    },
+    updateLookupHistorySnapshot: (st, sourceText, updater, now = Date.now()) => {
+      const key = norm(sourceText);
+      if (!key || st.index < 0 || st.index >= st.entries.length) return st;
+      const cur = st.entries[st.index];
+      if (!cur || cur.key !== key) return st;
+      const next = st.entries.slice();
+      next[st.index] = { ...cur, snapshot: updater(cur.snapshot), updatedAt: now };
+      return { ...st, entries: next };
+    },
+    stepLookupHistory: (st, delta) => {
+      const idx = st.index + delta;
+      if (idx < 0 || idx >= st.entries.length) return { state: st, entry: null };
+      const next = { ...st, index: idx };
+      return { state: next, entry: next.entries[idx] || null };
+    },
+    enterFreshLookupSlot: (st) => (st.entries.length > 0 ? { ...st, index: st.entries.length } : st),
+    getLookupHistoryMeta: (st) => {
+      const size = st.entries.length;
+      const idx = st.index;
+      const canBack = idx > 0 && idx <= size;
+      const canForward = idx >= 0 && idx < size - 1;
+      const prevEntry = canBack ? st.entries[idx - 1] : null;
+      const nextEntry = canForward ? st.entries[idx + 1] : null;
+      return {
+        canBack,
+        canForward,
+        prevEntry,
+        nextEntry,
+        currentEntry: idx >= 0 && idx < size ? st.entries[idx] : null,
+        backPreview: prevEntry ? preview(prevEntry.sourceText) : '',
+        forwardPreview: nextEntry ? preview(nextEntry.sourceText) : '',
+        size,
+        index: idx
+      };
+    }
+  };
+}
+
+let popupHistoryState = getPopupHistoryApi().createLookupHistory(POPUP_HISTORY_MAX);
 
 const fromLangLabel = document.getElementById('fromLangLabel');
 const toLangLabel = document.getElementById('toLangLabel');
@@ -14,6 +92,115 @@ const resultText = document.getElementById('resultText');
 const statusMsg = document.getElementById('statusMsg');
 const youdaoDictLink = document.getElementById('youdaoDictLink');
 const popupPanel = document.getElementById('popupPanel');
+const popupNavBack = document.getElementById('popupNavBack');
+const popupNavForward = document.getElementById('popupNavForward');
+
+function getPopupHistoryStorage() {
+  if (typeof chrome !== 'undefined' && chrome.storage) {
+    return chrome.storage.session || chrome.storage.local;
+  }
+  return null;
+}
+
+function persistPopupHistory() {
+  const store = getPopupHistoryStorage();
+  if (!store) return;
+  try {
+    store.set({ [POPUP_HISTORY_KEY]: popupHistoryState });
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function updatePopupHistoryButtons() {
+  if (!popupNavBack || !popupNavForward) return;
+  const meta = getPopupHistoryApi().getLookupHistoryMeta(popupHistoryState);
+  popupNavBack.disabled = !meta.canBack;
+  popupNavBack.title = meta.canBack ? `返回：${meta.backPreview} (Alt+←)` : '暂无上一个查询';
+  popupNavBack.setAttribute(
+    'aria-label',
+    meta.canBack ? `返回上一个查询：${meta.backPreview}` : '暂无上一个查询'
+  );
+  popupNavForward.disabled = !meta.canForward;
+  popupNavForward.title = meta.canForward ? `前进：${meta.forwardPreview} (Alt+→)` : '暂无下一个查询';
+  popupNavForward.setAttribute(
+    'aria-label',
+    meta.canForward ? `前进下一个查询：${meta.forwardPreview}` : '暂无下一个查询'
+  );
+}
+
+function recordPopupHistoryPush(sourceText, data) {
+  popupHistoryState = getPopupHistoryApi().pushLookupHistory(popupHistoryState, sourceText, {
+    translatedText: data?.translatedText || '',
+    sourceLang: data?.sourceLang || (currentSettings.targetLang?.startsWith('zh') ? 'en-US' : 'zh-CN'),
+    targetLang: data?.targetLang || currentSettings.targetLang || 'zh-CN',
+    provider: data?.provider || currentSettings.provider || 'deepseek',
+    fallbackNotice: data?.fallbackNotice || ''
+  });
+  updatePopupHistoryButtons();
+  persistPopupHistory();
+}
+
+function navigatePopupHistory(delta) {
+  const res = getPopupHistoryApi().stepLookupHistory(popupHistoryState, delta);
+  if (!res || !res.entry) return;
+  popupHistoryState = res.state;
+  updatePopupHistoryButtons();
+  persistPopupHistory();
+
+  popupTranslateSeq += 1;
+  if (activePopupStreamPort) {
+    try { activePopupStreamPort.disconnect(); } catch { /* ignore */ }
+    activePopupStreamPort = null;
+  }
+  translateBtn.textContent = '翻译';
+  translateBtn.disabled = false;
+  if (popupPanel) popupPanel.classList.remove('is-loading');
+  stopPopupAudio();
+
+  const entry = res.entry;
+  const snap = entry.snapshot || {};
+  sourceInput.value = entry.sourceText;
+  updateYoudaoDictLink();
+
+  if (snap.targetLang && snap.targetLang !== currentSettings.targetLang) {
+    currentSettings.targetLang = snap.targetLang;
+    renderDirection();
+  }
+
+  if (snap.translatedText) {
+    lastResult = {
+      translatedText: snap.translatedText,
+      sourceLang: snap.sourceLang || 'en-US',
+      targetLang: snap.targetLang || currentSettings.targetLang || 'zh-CN',
+      provider: snap.provider || currentSettings.provider,
+      fallbackNotice: snap.fallbackNotice || ''
+    };
+    resultText.textContent = snap.translatedText;
+    resultBox.classList.add('visible');
+    statusMsg.textContent = snap.fallbackNotice || '';
+  } else {
+    runQuickTranslate({ skipHistoryPush: true });
+  }
+}
+
+(() => {
+  const store = getPopupHistoryStorage();
+  if (!store) return;
+  try {
+    store.get(POPUP_HISTORY_KEY, (res) => {
+      const api = getPopupHistoryApi();
+      const restored = api.restoreLookupHistory(res?.[POPUP_HISTORY_KEY], POPUP_HISTORY_MAX);
+      if (restored.entries.length > 0) {
+        popupHistoryState =
+          typeof api.enterFreshLookupSlot === 'function' ? api.enterFreshLookupSlot(restored) : restored;
+        updatePopupHistoryButtons();
+      }
+    });
+  } catch {
+    // ignore
+  }
+})();
 
 const PROVIDER_NAMES = {
   gemini: 'Gemini',
@@ -70,10 +257,15 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-function runQuickTranslate() {
+function runQuickTranslate(options = {}) {
   const text = sourceInput.value.trim();
   if (!text) return;
   const reqSeq = ++popupTranslateSeq;
+  if (activePopupStreamPort) {
+    try { activePopupStreamPort.disconnect(); } catch { /* ignore */ }
+    activePopupStreamPort = null;
+  }
+  stopPopupAudio();
   statusMsg.textContent = '';
   translateBtn.textContent = '翻译中…';
   translateBtn.disabled = true;
@@ -84,6 +276,28 @@ function runQuickTranslate() {
     translateBtn.textContent = '翻译';
     translateBtn.disabled = false;
     if (popupPanel) popupPanel.classList.remove('is-loading');
+  };
+
+  const commitPopupResult = (data, notice) => {
+    lastResult = data;
+    resultText.textContent = data.translatedText || '';
+    resultBox.classList.add('visible');
+    if (notice) {
+      statusMsg.textContent = notice;
+    }
+    if (!options.skipHistoryPush) {
+      recordPopupHistoryPush(text, { ...data, fallbackNotice: notice || data?.fallbackNotice || '' });
+    } else {
+      popupHistoryState = getPopupHistoryApi().updateLookupHistorySnapshot(popupHistoryState, text, (prev) => ({
+        ...prev,
+        translatedText: data.translatedText || '',
+        sourceLang: data.sourceLang || prev.sourceLang,
+        targetLang: data.targetLang || prev.targetLang,
+        provider: data.provider || prev.provider,
+        fallbackNotice: notice || data?.fallbackNotice || ''
+      }));
+      persistPopupHistory();
+    }
   };
 
   const dispatchBgFallback = (providerToUse, overrideNotice) => {
@@ -103,13 +317,8 @@ function runQuickTranslate() {
           statusMsg.textContent = response?.error || chrome.runtime.lastError?.message || '翻译失败';
           return;
         }
-        lastResult = response.data;
-        resultText.textContent = response.data.translatedText;
-        resultBox.classList.add('visible');
-        const notice = overrideNotice || response.data?.fallbackNotice;
-        if (notice) {
-          statusMsg.textContent = notice;
-        }
+        const notice = overrideNotice || response.data?.fallbackNotice || '';
+        commitPopupResult(response.data, notice);
       }
     );
   };
@@ -137,6 +346,7 @@ function runQuickTranslate() {
 
   try {
     const port = chrome.runtime.connect({ name: 'lumina-translate-stream' });
+    activePopupStreamPort = port;
     port.onMessage.addListener((msg) => {
       if (reqSeq !== popupTranslateSeq) {
         try { port.disconnect(); } catch { /* ignore */ }
@@ -149,10 +359,11 @@ function runQuickTranslate() {
         settled = true;
         if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
         finishLoading();
-        lastResult = msg.data || { translatedText: pendingText };
-        resultText.textContent = lastResult.translatedText || pendingText;
-        resultBox.classList.add('visible');
-        if (lastResult.fallbackNotice) statusMsg.textContent = lastResult.fallbackNotice;
+        const doneData = msg.data || { translatedText: pendingText };
+        commitPopupResult(
+          { ...doneData, translatedText: doneData.translatedText || pendingText },
+          doneData.fallbackNotice || ''
+        );
         try { port.disconnect(); } catch { /* ignore */ }
       } else if (msg?.type === 'error') {
         settled = true;
@@ -163,6 +374,7 @@ function runQuickTranslate() {
       }
     });
     port.onDisconnect.addListener(() => {
+      if (activePopupStreamPort === port) activePopupStreamPort = null;
       if (settled || reqSeq !== popupTranslateSeq) return;
       settled = true;
       if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
@@ -204,7 +416,14 @@ document.getElementById('openOptions').addEventListener('click', () => {
   chrome.runtime.openOptionsPage();
 });
 
-translateBtn.addEventListener('click', runQuickTranslate);
+if (popupNavBack) {
+  popupNavBack.addEventListener('click', () => navigatePopupHistory(-1));
+}
+if (popupNavForward) {
+  popupNavForward.addEventListener('click', () => navigatePopupHistory(1));
+}
+
+translateBtn.addEventListener('click', () => runQuickTranslate());
 
 sourceInput.addEventListener('input', updateYoudaoDictLink);
 
@@ -218,6 +437,27 @@ sourceInput.addEventListener('keydown', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     stopPopupAudio();
+    return;
+  }
+  if (e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    const active = document.activeElement;
+    const isEditable = Boolean(
+      active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable)
+    );
+    if (!isEditable) {
+      const meta = getPopupHistoryApi().getLookupHistoryMeta(popupHistoryState);
+      if (e.key === 'ArrowLeft' && meta.canBack) {
+        e.preventDefault();
+        navigatePopupHistory(-1);
+      } else if (e.key === 'ArrowRight' && meta.canForward) {
+        e.preventDefault();
+        navigatePopupHistory(1);
+      }
+    }
   }
 });
 

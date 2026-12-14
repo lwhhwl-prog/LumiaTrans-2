@@ -94,10 +94,54 @@
       justify-content: space-between;
       gap: 8px;
     }
+    .brand-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
     .brand {
       font-size: 15px;
       font-weight: 600;
       letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+    .brand-ver {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      margin-left: 1px;
+      white-space: nowrap;
+    }
+    .nav-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      margin-left: 2px;
+      flex-shrink: 0;
+    }
+    .nav-btn {
+      width: 18px;
+      height: 20px;
+      padding: 0;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, opacity 140ms ease;
+    }
+    .nav-btn:hover:not(:disabled) {
+      background: var(--hover);
+      color: var(--accent);
+    }
+    .nav-btn:disabled {
+      opacity: 0.22;
+      cursor: default;
     }
     .icon-btn {
       border: none;
@@ -359,7 +403,22 @@
   <div id="popupPanel" class="panel">
     <div class="gm-beam-wrap" aria-hidden="true"><div class="gm-beam-ring"></div></div>
     <div class="top">
-      <span class="brand">Lumina <span style="font-size:11px;font-weight:500;color:var(--muted);margin-left:3px;font-variant-numeric:tabular-nums;">v2.1.10</span></span>
+      <div class="brand-group">
+        <span class="brand">Lumina</span>
+        <span class="nav-group" role="group" aria-label="查询历史导航">
+          <button id="popupNavBack" type="button" class="nav-btn" disabled title="暂无上一个查询" aria-label="暂无上一个查询">
+            <svg width="7.5" height="7.5" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true">
+              <path d="M5.75 1.35a.55.55 0 0 1 .85.46v4.38a.55.55 0 0 1-.85.46L1.95 4.46a.55.55 0 0 1 0-.92l3.8-2.19Z"></path>
+            </svg>
+          </button>
+          <button id="popupNavForward" type="button" class="nav-btn" disabled title="暂无下一个查询" aria-label="暂无下一个查询">
+            <svg width="7.5" height="7.5" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true">
+              <path d="M2.25 1.35a.55.55 0 0 0-.85.46v4.38a.55.55 0 0 0 .85.46l3.8-2.19a.55.55 0 0 0 0-.92l-3.8-2.19Z"></path>
+            </svg>
+          </button>
+        </span>
+        <span class="brand-ver">v2.1.19</span>
+      </div>
       <div class="top-actions">
         <button id="openVocabBtn" class="icon-btn vocab-crystal-btn" title="打开单词本与复习卡片" aria-label="打开单词本">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
@@ -456,6 +515,7 @@
     </div>
     <div id="statusMsg" class="status"></div>
   </div>
+  <script src="lumina-core.js"></script>
   <script src="config-defaults.js"></script>
   <script src="doc-parser.js"></script>
   <script src="popup.js"></script>

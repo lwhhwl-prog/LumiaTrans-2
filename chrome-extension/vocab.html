@@ -740,16 +740,20 @@
         background: var(--row-hover);
         border-color: rgba(30, 77, 59, 0.35);
       }
+      .book-card.is-default-fav {
+        border-color: rgba(30, 77, 59, 0.36);
+        background: rgba(234, 243, 238, 0.42);
+      }
       .book-card.active {
-        border-color: rgba(30, 77, 59, 0.45);
+        border-color: rgba(30, 77, 59, 0.48);
         background: var(--accent-soft);
         box-shadow: 0 4px 12px -6px rgba(30, 77, 59, 0.22);
       }
       .book-card-top {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         justify-content: space-between;
-        gap: 6px;
+        gap: 8px;
       }
       .book-card-right {
         display: inline-flex;
@@ -759,54 +763,93 @@
       }
       .book-card-name-wrap {
         min-width: 0;
+        flex: 1;
         display: flex;
-        align-items: baseline;
-        gap: 6px;
-        flex-wrap: wrap;
+        flex-direction: column;
+        gap: 2px;
       }
       .book-card-name {
         font-size: 13.5px;
         font-weight: 650;
         color: var(--text);
+        line-height: 1.3;
       }
-      .book-card.active .book-card-name {
+      .book-card.active .book-card-name,
+      .book-card.is-default-fav .book-card-name {
         color: var(--accent);
       }
-      .book-card-default-tag {
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--accent);
-        white-space: nowrap;
-      }
-      .book-star-btn {
+      .book-default-btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 24px;
+        gap: 4px;
         height: 24px;
-        border: 0;
-        background: transparent;
-        padding: 0;
+        padding: 0 8px;
         border-radius: 7px;
-        color: #9aa39d;
+        border: 1px solid var(--hairline);
+        background: #faf8f3;
+        color: var(--text-soft);
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1;
+        white-space: nowrap;
+        flex-shrink: 0;
         cursor: pointer;
-        transition: color 0.16s ease, background 0.16s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+        transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease, transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
       }
-      .book-star-btn svg {
-        width: 15px;
-        height: 15px;
+      .book-default-btn svg {
+        width: 12px;
+        height: 12px;
         display: block;
+        flex-shrink: 0;
       }
-      .book-star-btn:hover {
+      .book-default-btn:hover {
         color: var(--accent);
         background: var(--accent-soft);
-        transform: translateY(-0.5px);
+        border-color: rgba(30, 77, 59, 0.34);
       }
-      .book-star-btn.is-default {
+      .book-default-btn.is-default {
         color: var(--accent);
+        background: rgba(30, 77, 59, 0.11);
+        border-color: rgba(30, 77, 59, 0.32);
+        font-weight: 600;
+        cursor: default;
       }
-      .book-star-btn:active {
-        transform: scale(0.92);
+      .book-default-btn:active:not(.is-default) {
+        transform: scale(0.96);
+      }
+      .book-card-foot {
+        margin-top: 2px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .shelf-default-summary {
+        font-size: 12px;
+        color: var(--text-soft);
+        white-space: nowrap;
+      }
+      .shelf-default-summary strong {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .new-book-default-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 12px;
+        color: var(--text-soft);
+        cursor: pointer;
+        user-select: none;
+        white-space: nowrap;
+      }
+      .new-book-default-check input {
+        width: 14px;
+        height: 14px;
+        accent-color: var(--accent);
+        cursor: pointer;
       }
       .shelf-filter-bar {
         display: flex;
@@ -2590,6 +2633,7 @@
           <div class="offline-panel-title-wrap">
             <h2 class="offline-panel-title">多单词本词书架</h2>
             <span class="offline-badge" id="offlineBundleBadge">正在加载离线词库…</span>
+            <span class="shelf-default-summary" id="shelfDefaultSummary"></span>
           </div>
           <div class="offline-panel-actions">
             <button type="button" class="lg-btn-glass compact-btn" id="newCustomBookBtn">+ 新建词书</button>
@@ -2607,6 +2651,10 @@
               placeholder="输入新词书名称（如：人工智能论文词汇）…"
               aria-label="新词书名称"
             />
+            <label class="new-book-default-check" title="创建完成后立即设为默认收藏词本">
+              <input type="checkbox" id="newCustomBookDefaultCheck" />
+              <span>创建后设为默认收藏</span>
+            </label>
             <button type="button" class="lg-btn-primary compact-btn" id="confirmCustomBookBtn">创建</button>
             <button type="button" class="quiet-action" id="cancelCustomBookBtn">取消</button>
           </div>
@@ -2678,6 +2726,7 @@
 
         <div class="sheet-subbar">
           <div class="subbar-left">
+            <button type="button" class="book-default-btn" id="personalDefaultBtn" aria-pressed="false"></button>
             <span id="visibleCountLabel">显示 0 / 0 词</span>
             <span id="statusWhisper" class="status-whisper" hidden></span>
           </div>
@@ -2702,6 +2751,7 @@
             <span class="offline-badge" id="examBookStats"></span>
           </div>
           <div class="offline-panel-actions">
+            <button type="button" class="book-default-btn" id="examDefaultBtn" aria-pressed="false"></button>
             <button type="button" class="lg-btn-primary compact-btn" id="examReviewBtn">开始背单词</button>
             <button type="button" class="lg-btn-glass compact-btn" id="examEarBtn">磨耳朵精听</button>
             <button type="button" class="lg-btn-glass compact-btn" id="examExportCsvBtn">导出 CSV</button>

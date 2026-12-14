@@ -988,7 +988,7 @@
 <body>
   <div class="wrap">
     <header>
-      <h1>Lumina 设置 <span style="font-size:13px;font-weight:500;color:var(--muted);margin-left:6px;font-variant-numeric:tabular-nums;">v2.1.10</span></h1>
+      <h1>Lumina 设置 <span style="font-size:13px;font-weight:500;color:var(--muted);margin-left:6px;font-variant-numeric:tabular-nums;">v2.1.11</span></h1>
       <p>所有密钥仅保存在本机 Chrome 扩展存储中并直连官方接口；按上方标签快速切换偏好、大模型密钥、语音朗读与配置备份。</p>
     </header>
 
@@ -1409,7 +1409,9 @@
       <div class="field">
         <label for="ttsEngine">首选语音朗读引擎</label>
         <select id="ttsEngine">
-          <option value="edge-tts">微软 Edge 神经语音（免费免 Key · 24kHz 神经音质 · 推荐）</option>
+          <option value="edge-tts">微软 Edge 神经语音（免费免 Key · 24kHz 神经音质 · Edge 浏览器最佳）</option>
+          <option value="google-free-tts">Google 免费云端语音（免费免 Key · 中/英/美音完全统一 · Chrome 开箱即用）</option>
+          <option value="baidu-free-tts">百度免费云端语音（免费免 Key · 国内免代理直连 · 中/英/美音统一）</option>
           <option value="google-cloud-tts">Google Cloud Text-to-Speech（Chirp 3: HD · 低延时并发混读）</option>
           <option value="gemini-tts">Gemini-TTS 系列模型（Gemini 3.8 / 2.5 · 原生端到端双语朗读）</option>
         </select>
@@ -1421,7 +1423,16 @@
           <span class="provider-title">微软 Edge 神经语音（开箱即用 · 无需任何 API Key）</span>
           <span class="hint" style="color:var(--ok);font-weight:600;">免费免密钥 · 24kHz MP3</span>
         </div>
-        <span class="hint">直连微软官方 24kHz 神经网络语音通道，内置 Ava / Andrew 旗舰中英混读声线及晓晓、云希、Sonia、Ryan 等精选音色；点击音标自动切换美音/英音，弱网或节点受限时自动降级为系统自带语音。</span>
+        <span class="hint">中/英/美音统一由微软 24kHz 神经网络语音朗读，内置 Ava / Andrew 旗舰双语声线及晓晓、云希、Sonia、Ryan 等音色；若在非 Edge 浏览器遭遇微软风控，将全语种统一回退到同一云端引擎，绝不混音。</span>
+      </div>
+
+      <!-- Free Unified Cloud TTS Notice (Google / Baidu) -->
+      <div id="freeUnifiedTtsFields" class="provider-card" style="display:none;">
+        <div class="provider-head">
+          <span id="freeUnifiedTtsTitle" class="provider-title">Google 免费云端语音（开箱即用 · 无需注册与 API Key）</span>
+          <span class="hint" style="color:var(--ok);font-weight:600;">中/英/美音统一 · 零报错</span>
+        </div>
+        <span id="freeUnifiedTtsDesc" class="hint">全部中文、美式英语、英式英语及中英混读统一由同一套免费云端语音引擎合成，单词、例句与磨耳朵音色始终一致，支持自定义倍速且零 403 报错。</span>
       </div>
 
       <!-- Google Cloud TTS Credential Fields -->

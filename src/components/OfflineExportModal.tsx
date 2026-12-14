@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { loadJsZip, loadPdfJs, type ParsedDocument } from '../lib/docParser';
+import { buildPdfDocumentOptions, loadJsZip, loadPdfJs, type ParsedDocument } from '../lib/docParser';
 import {
   autoFitSelectableOverlayDoc,
   buildExportFileName,
@@ -177,7 +177,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       const fileName = buildExportFileName(doc.fileName, format, mode, doc.format);
 
       if (targetFmt === 'md') {
-        const md = exportMarkdownText({ doc, translations, mode, appVersion: '2.1.10' });
+        const md = exportMarkdownText({ doc, translations, mode, appVersion: '2.1.11' });
         triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), fileName);
         setStatusText(`已离线保存 ${fileName}`);
       } else if (targetFmt === 'txt') {
@@ -223,27 +223,31 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       } else if (targetFmt === 'pdf') {
         if (doc.format === 'pdf' && doc.sourceBuffer && hasPdfBoxes) {
           const pdfjs = await loadPdfJs();
-          const pdfDoc = (await pdfjs.getDocument({ data: new Uint8Array(doc.sourceBuffer.slice(0)) })
-            .promise) as unknown as PdfJsRenderDocLike;
-          const overlayParagraphs: PdfOverlayParagraph[] = doc.paragraphs.map((p) => ({
-            id: p.id,
-            kind: p.kind,
-            pageNumber: p.pageNumber,
-            text: p.text,
-            translatedText: getParagraphTranslatedText(p, translations, false),
-            pdfBoxes: p.pdfBoxes,
-          }));
-          const pdfBytes = await renderLayoutPreservedPdfBinary({
-            pdfDoc,
-            paragraphs: overlayParagraphs,
-            mode,
-            scale: 2.0,
-            onProgress: (pg, total) => setStatusText(`正在本地合成原版面 PDF（第 ${pg} / ${total} 页）…`),
-          });
-          const safePdf = new Uint8Array(pdfBytes.byteLength);
-          safePdf.set(pdfBytes);
-          triggerBlobDownload(new Blob([safePdf], { type: 'application/pdf' }), fileName);
-          setStatusText(`已离线保存原版面 PDF：${fileName}`);
+          const loadingTask = pdfjs.getDocument(buildPdfDocumentOptions(pdfjs, doc.sourceBuffer));
+          try {
+            const pdfDoc = (await loadingTask.promise) as unknown as PdfJsRenderDocLike;
+            const overlayParagraphs: PdfOverlayParagraph[] = doc.paragraphs.map((p) => ({
+              id: p.id,
+              kind: p.kind,
+              pageNumber: p.pageNumber,
+              text: p.text,
+              translatedText: getParagraphTranslatedText(p, translations, false),
+              pdfBoxes: p.pdfBoxes,
+            }));
+            const pdfBytes = await renderLayoutPreservedPdfBinary({
+              pdfDoc,
+              paragraphs: overlayParagraphs,
+              mode,
+              scale: 2.0,
+              onProgress: (pg, total) => setStatusText(`正在本地合成原版面 PDF（第 ${pg} / ${total} 页）…`),
+            });
+            const safePdf = new Uint8Array(pdfBytes.byteLength);
+            safePdf.set(pdfBytes);
+            triggerBlobDownload(new Blob([safePdf], { type: 'application/pdf' }), fileName);
+            setStatusText(`已离线保存原版面 PDF：${fileName}`);
+          } finally {
+            await loadingTask.destroy().catch(() => {});
+          }
         } else {
           // Non-PDF source or reopened without sourceBuffer -> local high-res print-to-PDF engine
           const html = exportStandaloneHtml({
@@ -261,27 +265,31 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       } else if (targetFmt === 'pdf-print') {
         if (doc.format === 'pdf' && doc.sourceBuffer && hasPdfBoxes) {
           const pdfjs = await loadPdfJs();
-          const pdfDoc = (await pdfjs.getDocument({ data: new Uint8Array(doc.sourceBuffer.slice(0)) })
-            .promise) as unknown as PdfJsRenderDocLike;
-          const overlayParagraphs: PdfOverlayParagraph[] = doc.paragraphs.map((p) => ({
-            id: p.id,
-            kind: p.kind,
-            pageNumber: p.pageNumber,
-            text: p.text,
-            translatedText: getParagraphTranslatedText(p, translations, false),
-            pdfBoxes: p.pdfBoxes,
-          }));
-          const overlayHtml = await renderSelectablePdfOverlayPrintHtml({
-            pdfDoc,
-            paragraphs: overlayParagraphs,
-            fileName: doc.fileName,
-            mode,
-            scale: 1.8,
-            onProgress: (pg, total) => setStatusText(`正在生成可复制文字版面（第 ${pg} / ${total} 页）…`),
-          });
-          setStatusText('正在呼出本地打印窗口（文字可搜索/复制）…');
-          await printHtmlViaHiddenIframe(overlayHtml, true);
-          setStatusText('已呼出本地打印窗口，请选择“另存为 PDF”。');
+          const loadingTask = pdfjs.getDocument(buildPdfDocumentOptions(pdfjs, doc.sourceBuffer));
+          try {
+            const pdfDoc = (await loadingTask.promise) as unknown as PdfJsRenderDocLike;
+            const overlayParagraphs: PdfOverlayParagraph[] = doc.paragraphs.map((p) => ({
+              id: p.id,
+              kind: p.kind,
+              pageNumber: p.pageNumber,
+              text: p.text,
+              translatedText: getParagraphTranslatedText(p, translations, false),
+              pdfBoxes: p.pdfBoxes,
+            }));
+            const overlayHtml = await renderSelectablePdfOverlayPrintHtml({
+              pdfDoc,
+              paragraphs: overlayParagraphs,
+              fileName: doc.fileName,
+              mode,
+              scale: 1.8,
+              onProgress: (pg, total) => setStatusText(`正在生成可复制文字版面（第 ${pg} / ${total} 页）…`),
+            });
+            setStatusText('正在呼出本地打印窗口（文字可搜索/复制）…');
+            await printHtmlViaHiddenIframe(overlayHtml, true);
+            setStatusText('已呼出本地打印窗口，请选择“另存为 PDF”。');
+          } finally {
+            await loadingTask.destroy().catch(() => {});
+          }
         } else {
           const html = exportStandaloneHtml({
             doc,

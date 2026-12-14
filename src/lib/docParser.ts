@@ -15,18 +15,71 @@ import {
 } from '../shared/export/index';
 
 // Lazy on-demand module loaders keep ~600 KB of PDF/DOCX parsers out of the initial JS bundle.
-let pdfjsLoaderPromise: Promise<typeof import('pdfjs-dist')> | null = null;
-export async function loadPdfJs() {
+// Use the polyfilled `legacy` build so browsers without ES2026 APIs (e.g. Map.prototype.getOrInsertComputed,
+// Math.sumPrecise, Uint8Array.fromBase64 in Chrome <= 144 / Safari) never crash during PDF parsing.
+type PdfJsLegacyModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
+let pdfjsLoaderPromise: Promise<PdfJsLegacyModule> | null = null;
+export async function loadPdfJs(): Promise<PdfJsLegacyModule> {
   if (!pdfjsLoaderPromise) {
     pdfjsLoaderPromise = Promise.all([
-      import('pdfjs-dist'),
-      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-    ]).then(([pdfjsLib, workerMod]) => {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
-      return pdfjsLib;
-    });
+      import('pdfjs-dist/legacy/build/pdf.mjs'),
+      import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'),
+    ])
+      .then(([pdfjsLib, workerMod]) => {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+        return pdfjsLib;
+      })
+      .catch((err) => {
+        pdfjsLoaderPromise = null;
+        throw err;
+      });
   }
   return pdfjsLoaderPromise;
+}
+
+export function buildPdfDocumentOptions(
+  pdfjsLib: PdfJsLegacyModule,
+  buffer: ArrayBuffer,
+  extra?: { disableFontFace?: boolean },
+) {
+  const hasHttpOrigin =
+    typeof window !== 'undefined' &&
+    typeof window.location?.origin === 'string' &&
+    /^https?:\/\//i.test(window.location.origin);
+
+  return {
+    // Always clone into an independent ArrayBuffer because PDF.js transfers `data.buffer`
+    // to its Web Worker (detaching the underlying buffer).
+    data: new Uint8Array(buffer.slice(0)),
+    useSystemFonts: true,
+    disableFontFace: extra?.disableFontFace ?? false,
+    verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0,
+    ...(hasHttpOrigin
+      ? {
+          cMapUrl: '/pdfjs/cmaps/',
+          cMapPacked: true,
+          standardFontDataUrl: '/pdfjs/standard_fonts/',
+        }
+      : {}),
+  };
+}
+
+function normalizePdfParseError(err: unknown): Error {
+  const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (name === 'PasswordException' || /password/i.test(msg)) {
+    return new Error('该 PDF 已加密受密码保护，请先解除密码后再导入。');
+  }
+  if (name === 'InvalidPDFException' || /invalid pdf/i.test(msg)) {
+    return new Error('无法识别该 PDF 文件，文件可能已损坏或并非标准 PDF 格式。');
+  }
+  if (name === 'MissingPDFException') {
+    return new Error('PDF 文件读取失败或内容为空，请重新选择文件。');
+  }
+  if (/[\u4e00-\u9fff]/.test(msg)) {
+    return err instanceof Error ? err : new Error(msg);
+  }
+  return new Error(msg ? `PDF 解析失败：${msg}` : 'PDF 文档解析失败，请检查文件是否完整。');
 }
 
 type JSZipStatic = typeof import('jszip');
@@ -479,66 +532,86 @@ export async function parsePdfBuffer(
   fileName: string,
   onProgress?: (page: number, total: number) => void,
 ): Promise<ParsedDocument> {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
+    throw new Error('PDF 文件内容为空或无法读取，请重新选择有效的 .pdf 文件。');
+  }
+
+  // Clone upfront BEFORE pdfjs transfers data to its Worker (which detaches the passed ArrayBuffer).
+  const originalByteLength = buffer.byteLength;
+  const sourceBufferCopy = buffer.slice(0);
+
   const pdfjsLib = await loadPdfJs();
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
-  const pdf = await loadingTask.promise;
-  const totalPages = pdf.numPages;
+  let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
 
-  const pages: PdfPageInput[] = [];
+  try {
+    loadingTask = pdfjsLib.getDocument(
+      buildPdfDocumentOptions(pdfjsLib, sourceBufferCopy, { disableFontFace: true }),
+    );
+    const pdf = await loadingTask.promise;
+    const totalPages = pdf.numPages;
 
-  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
-    onProgress?.(pageNum, totalPages);
-    const page = await pdf.getPage(pageNum);
-    const viewport = page.getViewport({ scale: 1 });
-    const content = await page.getTextContent();
+    const pages: PdfPageInput[] = [];
 
-    const items: PdfPageInput['items'] = [];
-    for (const raw of content.items) {
-      if (!('str' in raw)) continue;
-      const str = raw.str;
-      if (!str || !str.trim()) continue;
-      const tr = raw.transform || [1, 0, 0, 1, 0, 0];
-      const h = Math.max(Math.abs(tr[3]) || Math.abs(raw.height) || 11, 6);
-      items.push({
-        str,
-        x: tr[4] || 0,
-        y: tr[5] || 0,
-        w: raw.width || 0,
-        h,
+    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+      onProgress?.(pageNum, totalPages);
+      const page = await pdf.getPage(pageNum);
+      const viewport = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent();
+
+      const items: PdfPageInput['items'] = [];
+      for (const raw of content.items) {
+        if (!('str' in raw)) continue;
+        const str = raw.str;
+        if (!str || !str.trim()) continue;
+        const tr = raw.transform || [1, 0, 0, 1, 0, 0];
+        const h = Math.max(Math.abs(tr[3]) || Math.abs(raw.height) || 11, 6);
+        items.push({
+          str,
+          x: tr[4] || 0,
+          y: tr[5] || 0,
+          w: raw.width || 0,
+          h,
+        });
+      }
+
+      if (items.length === 0) continue;
+      pages.push({
+        pageNumber: pageNum,
+        width: viewport?.width || 612,
+        height: viewport?.height || 792,
+        items,
       });
     }
 
-    if (items.length === 0) continue;
-    pages.push({
-      pageNumber: pageNum,
-      width: viewport?.width || 612,
-      height: viewport?.height || 792,
-      items,
-    });
+    const blocks = layoutPdfPagesToBlocks(pages);
+
+    if (blocks.length === 0) {
+      throw new Error('未在该 PDF 中检测到可提取文本（可能是纯图片扫描件 PDF）。');
+    }
+
+    const paragraphs = buildParagraphs(blocks);
+    const fullText = paragraphs.map((p) => p.text).join('\n');
+    const sentenceCount = paragraphs.reduce((sum, p) => sum + p.sentences.length, 0);
+
+    return {
+      id: computeDocumentHash(fileName, fullText, fullText.length),
+      fileName,
+      format: 'pdf',
+      fileSize: originalByteLength,
+      pageCount: totalPages,
+      charCount: fullText.length,
+      sentenceCount,
+      paragraphs,
+      detectedLang: detectDocumentLanguage(fullText),
+      sourceBuffer: sourceBufferCopy,
+    };
+  } catch (err) {
+    throw normalizePdfParseError(err);
+  } finally {
+    if (loadingTask) {
+      await loadingTask.destroy().catch(() => {});
+    }
   }
-
-  const blocks = layoutPdfPagesToBlocks(pages);
-
-  if (blocks.length === 0) {
-    throw new Error('未在该 PDF 中检测到可提取文本（可能是纯图片扫描件 PDF）。');
-  }
-
-  const paragraphs = buildParagraphs(blocks);
-  const fullText = paragraphs.map((p) => p.text).join('\n');
-  const sentenceCount = paragraphs.reduce((sum, p) => sum + p.sentences.length, 0);
-
-  return {
-    id: computeDocumentHash(fileName, fullText, fullText.length),
-    fileName,
-    format: 'pdf',
-    fileSize: buffer.byteLength,
-    pageCount: totalPages,
-    charCount: fullText.length,
-    sentenceCount,
-    paragraphs,
-    detectedLang: detectDocumentLanguage(fullText),
-    sourceBuffer: buffer.slice(0),
-  };
 }
 
 export async function parseUploadedFile(

@@ -13,9 +13,11 @@ import * as db from './db/luminaDb';
 import * as markdown from './markdown/index';
 import * as exporter from './export/index';
 import * as earTraining from './earTraining/index';
+import * as lookupHistory from './lookupHistory';
+import * as defaultFavorite from './defaultFavorite';
 
 export const LuminaCore = {
-  version: '2.1.10',
+  version: '2.1.19',
   fsrs,
   lemma,
   pdfLayout,
@@ -24,6 +26,8 @@ export const LuminaCore = {
   markdown,
   exporter,
   earTraining,
+  lookupHistory,
+  defaultFavorite,
 };
 
 if (typeof globalThis !== 'undefined') {

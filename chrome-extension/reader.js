@@ -1,4 +1,4 @@
-// Lumina Translate v2.1.10 — Standalone Bilingual Document Reader Controller
+// Lumina Translate v2.1.11 — Standalone Bilingual Document Reader Controller
 // 100% XSS-safe DOM rendering (textContent only), bidirectional highlight, contextual deep explain & TTS
 
 let settings = { ...globalThis.LUMINA_DEFAULTS };
@@ -294,6 +294,9 @@ async function speakText(text, lang) {
     if (reqId !== audioReqSeq) return;
     activeAudioBlobUrl = URL.createObjectURL(blob);
     activeAudio = new Audio(activeAudioBlobUrl);
+    if (typeof res.data.playbackRate === 'number' && Number.isFinite(res.data.playbackRate) && res.data.playbackRate > 0) {
+      activeAudio.playbackRate = Math.min(2.0, Math.max(0.6, res.data.playbackRate));
+    }
     activeAudio.onended = () => {
       if (reqId === audioReqSeq) stopAudio();
     };
@@ -1890,7 +1893,7 @@ async function runOfflineExport() {
         doc: currentDoc,
         translations,
         mode: selectedExportMode,
-        appVersion: globalThis.LuminaCore?.version || '2.1.10'
+        appVersion: globalThis.LuminaCore?.version || '2.1.11'
       });
       triggerLocalBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), fileName);
       setExportStatus(`已离线保存 ${fileName}`, false);
@@ -1947,24 +1950,33 @@ async function runOfflineExport() {
     } else if (targetFmt === 'pdf') {
       if (currentDoc.format === 'pdf' && currentDoc.sourceBuffer && hasPdfBoxes) {
         const pdfjs = await globalThis.LuminaDocParser.loadPdfJs();
-        const pdfDoc = await pdfjs.getDocument({ data: new Uint8Array(currentDoc.sourceBuffer.slice(0)) }).promise;
-        const overlayParagraphs = currentDoc.paragraphs.map((p) => ({
-          id: p.id,
-          kind: p.kind,
-          pageNumber: p.pageNumber,
-          text: p.text,
-          translatedText: exp.getParagraphTranslatedText(p, translations, false),
-          pdfBoxes: p.pdfBoxes
-        }));
-        const pdfBytes = await exp.renderLayoutPreservedPdfBinary({
-          pdfDoc,
-          paragraphs: overlayParagraphs,
-          mode: selectedExportMode,
-          scale: 2.0,
-          onProgress: (pg, total) => setExportStatus(`正在本地合成原版面 PDF（第 ${pg} / ${total} 页）…`, false)
-        });
-        triggerLocalBlobDownload(new Blob([pdfBytes], { type: 'application/pdf' }), fileName);
-        setExportStatus(`已离线保存原版面 PDF：${fileName}`, false);
+        const loadingTask = pdfjs.getDocument(
+          globalThis.LuminaDocParser.buildPdfDocumentOptions(pdfjs, currentDoc.sourceBuffer)
+        );
+        try {
+          const pdfDoc = await loadingTask.promise;
+          const overlayParagraphs = currentDoc.paragraphs.map((p) => ({
+            id: p.id,
+            kind: p.kind,
+            pageNumber: p.pageNumber,
+            text: p.text,
+            translatedText: exp.getParagraphTranslatedText(p, translations, false),
+            pdfBoxes: p.pdfBoxes
+          }));
+          const pdfBytes = await exp.renderLayoutPreservedPdfBinary({
+            pdfDoc,
+            paragraphs: overlayParagraphs,
+            mode: selectedExportMode,
+            scale: 2.0,
+            onProgress: (pg, total) => setExportStatus(`正在本地合成原版面 PDF（第 ${pg} / ${total} 页）…`, false)
+          });
+          triggerLocalBlobDownload(new Blob([pdfBytes], { type: 'application/pdf' }), fileName);
+          setExportStatus(`已离线保存原版面 PDF：${fileName}`, false);
+        } finally {
+          if (loadingTask && typeof loadingTask.destroy === 'function') {
+            await loadingTask.destroy().catch(() => {});
+          }
+        }
       } else {
         const html = exp.exportStandaloneHtml({
           doc: currentDoc,
@@ -1981,26 +1993,35 @@ async function runOfflineExport() {
     } else if (targetFmt === 'pdf-print') {
       if (currentDoc.format === 'pdf' && currentDoc.sourceBuffer && hasPdfBoxes) {
         const pdfjs = await globalThis.LuminaDocParser.loadPdfJs();
-        const pdfDoc = await pdfjs.getDocument({ data: new Uint8Array(currentDoc.sourceBuffer.slice(0)) }).promise;
-        const overlayParagraphs = currentDoc.paragraphs.map((p) => ({
-          id: p.id,
-          kind: p.kind,
-          pageNumber: p.pageNumber,
-          text: p.text,
-          translatedText: exp.getParagraphTranslatedText(p, translations, false),
-          pdfBoxes: p.pdfBoxes
-        }));
-        const overlayHtml = await exp.renderSelectablePdfOverlayPrintHtml({
-          pdfDoc,
-          paragraphs: overlayParagraphs,
-          fileName: currentDoc.fileName,
-          mode: selectedExportMode,
-          scale: 1.8,
-          onProgress: (pg, total) => setExportStatus(`正在生成可复制文字版面（第 ${pg} / ${total} 页）…`, false)
-        });
-        setExportStatus('正在呼出本地打印窗口（文字可搜索/复制）…', false);
-        await printHtmlViaHiddenIframe(overlayHtml, true);
-        setExportStatus('已呼出本地打印窗口，请选择“另存为 PDF”。', false);
+        const loadingTask = pdfjs.getDocument(
+          globalThis.LuminaDocParser.buildPdfDocumentOptions(pdfjs, currentDoc.sourceBuffer)
+        );
+        try {
+          const pdfDoc = await loadingTask.promise;
+          const overlayParagraphs = currentDoc.paragraphs.map((p) => ({
+            id: p.id,
+            kind: p.kind,
+            pageNumber: p.pageNumber,
+            text: p.text,
+            translatedText: exp.getParagraphTranslatedText(p, translations, false),
+            pdfBoxes: p.pdfBoxes
+          }));
+          const overlayHtml = await exp.renderSelectablePdfOverlayPrintHtml({
+            pdfDoc,
+            paragraphs: overlayParagraphs,
+            fileName: currentDoc.fileName,
+            mode: selectedExportMode,
+            scale: 1.8,
+            onProgress: (pg, total) => setExportStatus(`正在生成可复制文字版面（第 ${pg} / ${total} 页）…`, false)
+          });
+          setExportStatus('正在呼出本地打印窗口（文字可搜索/复制）…', false);
+          await printHtmlViaHiddenIframe(overlayHtml, true);
+          setExportStatus('已呼出本地打印窗口，请选择“另存为 PDF”。', false);
+        } finally {
+          if (loadingTask && typeof loadingTask.destroy === 'function') {
+            await loadingTask.destroy().catch(() => {});
+          }
+        }
       } else {
         const html = exp.exportStandaloneHtml({
           doc: currentDoc,
@@ -2111,6 +2132,28 @@ const explainVocabBtn = document.getElementById('explainVocabBtn');
 let readerVocabMap = new Map();
 let readerDefaultFavoriteBookId = 'my-favorites';
 let readerCustomBooks = [];
+let readerPresetBookOverrides = {};
+const readerPresetCheckCache = new Map();
+const readerPresetCheckPending = new Set();
+
+function getReaderPresetBookName(bookId) {
+  const meta = globalThis.LuminaCore?.defaultFavorite?.getPresetWordbookMeta?.(bookId);
+  if (meta?.name) return meta.name;
+  const fallback = {
+    'preset-primary': '小学核心词汇',
+    'preset-junior': '初中中考核心词',
+    'preset-senior': '高中高考核心词',
+    'preset-cet4': '大学英语四级 (CET-4)',
+    'preset-cet6': '大学英语六级 (CET-6)',
+    'preset-kaoyan': '考研英语核心词',
+    'preset-toefl': '托福核心词汇 (TOEFL)',
+    'preset-toefl-xdf': '新东方托福核心 · 词以类记',
+    'preset-ielts': '雅思核心词汇 (IELTS)',
+    'preset-gre': 'GRE 红宝书精选',
+    'preset-toeic': '托业商务全量词 (TOEIC)'
+  };
+  return fallback[bookId] || '';
+}
 
 function normalizeReaderVocabKey(text) {
   return String(text || '')
@@ -2134,7 +2177,18 @@ function getReaderFavoriteBookMeta() {
         id: book.id,
         name: String(book.name || '自定义单词本'),
         isCustom: true,
+        isPreset: false,
         wordSet
+      };
+    }
+    const presetName = getReaderPresetBookName(readerDefaultFavoriteBookId);
+    if (presetName) {
+      return {
+        id: readerDefaultFavoriteBookId,
+        name: presetName,
+        isCustom: false,
+        isPreset: true,
+        wordSet: null
       };
     }
   }
@@ -2142,8 +2196,26 @@ function getReaderFavoriteBookMeta() {
     id: 'my-favorites',
     name: '我的生词本',
     isCustom: false,
+    isPreset: false,
     wordSet: null
   };
+}
+
+function requestReaderPresetWordCheck(bookId, key) {
+  if (!bookId || !key) return;
+  const cacheKey = `${bookId}:${key}`;
+  if (readerPresetCheckCache.has(cacheKey) || readerPresetCheckPending.has(cacheKey)) return;
+  readerPresetCheckPending.add(cacheKey);
+  void sendRuntimeMessage({
+    type: 'LUMINA_CHECK_BOOK_WORD',
+    payload: { bookId, word: key }
+  }).then((res) => {
+    readerPresetCheckPending.delete(cacheKey);
+    if (res?.ok && res.data && typeof res.data.saved === 'boolean') {
+      readerPresetCheckCache.set(cacheKey, res.data.saved);
+      if (currentExplainState) updateExplainVocabButton();
+    }
+  });
 }
 
 const READER_CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
@@ -2282,7 +2354,29 @@ function updateExplainVocabButton() {
   }
   const key = normalizeReaderVocabKey(candidate.word);
   const favMeta = getReaderFavoriteBookMeta();
-  const saved = favMeta.isCustom ? Boolean(favMeta.wordSet && favMeta.wordSet.has(key)) : readerVocabMap.has(key);
+  let saved = false;
+  if (favMeta.isCustom) {
+    saved = Boolean(favMeta.wordSet && favMeta.wordSet.has(key));
+  } else if (favMeta.isPreset) {
+    const ov = readerPresetBookOverrides?.[favMeta.id];
+    const removed = Array.isArray(ov?.removed) ? ov.removed : [];
+    const added = Array.isArray(ov?.added) ? ov.added : [];
+    if (removed.some((w) => normalizeReaderVocabKey(w) === key)) {
+      saved = false;
+    } else if (added.some((it) => normalizeReaderVocabKey(Array.isArray(it) ? it[0] : it) === key)) {
+      saved = true;
+    } else {
+      const cacheKey = `${favMeta.id}:${key}`;
+      if (readerPresetCheckCache.has(cacheKey)) {
+        saved = Boolean(readerPresetCheckCache.get(cacheKey));
+      } else {
+        requestReaderPresetWordCheck(favMeta.id, key);
+        saved = false;
+      }
+    }
+  } else {
+    saved = readerVocabMap.has(key);
+  }
   explainVocabBtn.style.display = 'inline-flex';
   explainVocabBtn.setAttribute('aria-pressed', saved ? 'true' : 'false');
   explainVocabBtn.title = saved
@@ -2312,6 +2406,20 @@ async function toggleExplainWordInVocab() {
       readerVocabMap.delete(key);
       showBanner(`已将「${candidate.word}」移出「${bookName}」`);
     }
+  } else if (res.data?.isPreset || getReaderPresetBookName(bookId)) {
+    if (res.data?.override) {
+      readerPresetBookOverrides = { ...readerPresetBookOverrides, [bookId]: res.data.override };
+    } else {
+      const nextOv = { ...readerPresetBookOverrides };
+      delete nextOv[bookId];
+      readerPresetBookOverrides = nextOv;
+    }
+    readerPresetCheckCache.set(`${bookId}:${key}`, Boolean(res.data?.saved));
+    showBanner(
+      res.data?.saved
+        ? `已将「${candidate.word}」收入「${bookName}」`
+        : `已将「${candidate.word}」移出「${bookName}」`
+    );
   } else {
     const idx = readerCustomBooks.findIndex((b) => b && b.id === bookId);
     if (idx >= 0) {
@@ -2734,7 +2842,8 @@ async function boot() {
     'luminaEtymologyExpanded',
     'luminaVocab',
     'luminaExtVocabPrefs',
-    'luminaExtCustomBooks'
+    'luminaExtCustomBooks',
+    'luminaExtPresetBookOverrides'
   ]);
   if (stored?.luminaSettings) {
     settings = {
@@ -2755,6 +2864,9 @@ async function boot() {
   }
   if (Array.isArray(stored?.luminaExtCustomBooks)) {
     readerCustomBooks = stored.luminaExtCustomBooks;
+  }
+  if (stored?.luminaExtPresetBookOverrides && typeof stored.luminaExtPresetBookOverrides === 'object') {
+    readerPresetBookOverrides = stored.luminaExtPresetBookOverrides;
   }
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
@@ -2787,6 +2899,15 @@ async function boot() {
         readerCustomBooks = Array.isArray(changes.luminaExtCustomBooks.newValue)
           ? changes.luminaExtCustomBooks.newValue
           : [];
+        if (currentExplainState) updateExplainVocabButton();
+      }
+      if (changes.luminaExtPresetBookOverrides) {
+        readerPresetBookOverrides =
+          changes.luminaExtPresetBookOverrides.newValue &&
+          typeof changes.luminaExtPresetBookOverrides.newValue === 'object'
+            ? changes.luminaExtPresetBookOverrides.newValue
+            : {};
+        readerPresetCheckCache.clear();
         if (currentExplainState) updateExplainVocabButton();
       }
     });

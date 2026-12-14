@@ -289,10 +289,8 @@ initTabsNavigation();
 function mergeSettings(raw = {}) {
   const base = globalThis.LUMINA_DEFAULTS;
   const rawTts = raw.tts || {};
-  const validRawEngine =
-    rawTts.engine === 'edge-tts' || rawTts.engine === 'gemini-tts' || rawTts.engine === 'google-cloud-tts'
-      ? rawTts.engine
-      : base.tts.engine;
+  const validEngines = new Set(['edge-tts', 'google-free-tts', 'baidu-free-tts', 'gemini-tts', 'google-cloud-tts']);
+  const validRawEngine = validEngines.has(rawTts.engine) ? rawTts.engine : base.tts.engine;
   return {
     ...base,
     ...raw,
@@ -345,6 +343,14 @@ function updateTtsVoiceBindingHint() {
     bindingEl.textContent = `微软神经语音（免 Key）：${edgeVoice} · 默认英语口音：${accent === 'en-GB' ? '英音 en-GB' : '美音 en-US'}`;
     return;
   }
+  if (engine === 'google-free-tts') {
+    bindingEl.textContent = `Google 免费云端语音（中/英/美音统一）：中文 zh-CN · 默认英语口音：${accent === 'en-GB' ? '英音 en-GB' : '美音 en-US'}`;
+    return;
+  }
+  if (engine === 'baidu-free-tts') {
+    bindingEl.textContent = `百度免费云端语音（国内直连 · 中/英/美音统一）：中文 zh · 默认英语口音：${accent === 'en-GB' ? '英音 uk' : '美音 en'}`;
+    return;
+  }
   const persona = $('voicePersona')?.value || 'Kore';
   if (engine === 'gemini-tts') {
     const model = $('geminiTtsModel')?.value.trim() || 'gemini-3.8-flash-lite-tts';
@@ -357,19 +363,40 @@ function updateTtsVoiceBindingHint() {
 function updateTtsEngineUI() {
   const engine = $('ttsEngine').value || 'edge-tts';
   const isEdgeTts = engine === 'edge-tts';
+  const isGoogleFree = engine === 'google-free-tts';
+  const isBaiduFree = engine === 'baidu-free-tts';
+  const isFreeUnified = isGoogleFree || isBaiduFree;
   const isGeminiTts = engine === 'gemini-tts';
+  const isGcpTts = engine === 'google-cloud-tts';
   if ($('edgeTtsFields')) $('edgeTtsFields').style.display = isEdgeTts ? 'flex' : 'none';
-  if ($('gcpTtsFields')) $('gcpTtsFields').style.display = (!isEdgeTts && !isGeminiTts) ? 'flex' : 'none';
+  if ($('freeUnifiedTtsFields')) $('freeUnifiedTtsFields').style.display = isFreeUnified ? 'flex' : 'none';
+  if (isFreeUnified) {
+    if ($('freeUnifiedTtsTitle')) {
+      $('freeUnifiedTtsTitle').textContent = isGoogleFree
+        ? 'Google 免费云端语音（开箱即用 · 无需注册与 API Key）'
+        : '百度免费云端语音（开箱即用 · 国内免代理直连）';
+    }
+    if ($('freeUnifiedTtsDesc')) {
+      $('freeUnifiedTtsDesc').textContent = isGoogleFree
+        ? '全部中文、美式英语、英式英语及中英混读统一由 Google 免费云端语音合成，单词、例句与磨耳朵音色始终一致，支持自定义倍速且零 403 报错。'
+        : '全部中文、美式英语、英式英语及中英混读统一由百度免费云端语音合成，无需代理国内直连、支持原生语速调节，全场景音色完全统一。';
+    }
+  }
+  if ($('gcpTtsFields')) $('gcpTtsFields').style.display = isGcpTts ? 'flex' : 'none';
   if ($('geminiTtsFields')) $('geminiTtsFields').style.display = isGeminiTts ? 'flex' : 'none';
   if ($('edgeVoiceField')) $('edgeVoiceField').style.display = isEdgeTts ? 'flex' : 'none';
-  if ($('voicePersonaField')) $('voicePersonaField').style.display = isEdgeTts ? 'none' : 'flex';
+  if ($('voicePersonaField')) $('voicePersonaField').style.display = (isGcpTts || isGeminiTts) ? 'flex' : 'none';
   const hint = $('ttsEngineHint');
   if (hint) {
     hint.textContent = isEdgeTts
-      ? '微软免费神经语音（免 Key）：采用 24kHz Edge Neural 神经网络语音，Ava / Andrew 支持单声线中英自然混读；点击音标可即时切换美音/英音，弱网异常时自动降级为系统自带语音。'
-      : isGeminiTts
-        ? 'Gemini-TTS 原生端到端多语合成：单次请求直出中文、美音、英音及中英混读音频；留空专用密钥时自动复用上方 Gemini API Key，自动兼容 Gemini 3.8 WAV 与 Gemini 2.5 PCM 音频流。'
-        : '三语同声线混读：同一音色无缝覆盖中文（cmn-CN）、美音（en-US）与英音（en-GB）；划词点击音标可直切美音/英音，中英混排自动并发合成同声线 Chirp 3: HD 音频并在本地自然拼接。';
+      ? '微软免费神经语音（免 Key）：中/英/美音统一由微软 24kHz Neural 神经音色朗读；若在非 Edge 浏览器遭遇微软风控，会全语种统一回退到同一云端引擎。'
+      : isGoogleFree
+        ? 'Google 免费云端语音（免 Key）：所有中文、美音、英音及中英混读均统一由 Google 云端语音朗读，Chrome 下开箱即用零报错。'
+        : isBaiduFree
+          ? '百度免费云端语音（免 Key）：所有中文、美音、英音及中英混读均统一由百度云端语音朗读，国内网络免代理直连。'
+          : isGeminiTts
+            ? 'Gemini-TTS 原生端到端多语合成：单次请求直出中文、美音、英音及中英混读音频；留空专用密钥时自动复用上方 Gemini API Key，自动兼容 Gemini 3.8 WAV 与 Gemini 2.5 PCM 音频流。'
+            : '三语同声线混读：同一音色无缝覆盖中文（cmn-CN）、美音（en-US）与英音（en-GB）；划词点击音标可直切美音/英音，中英混排自动并发合成同声线 Chirp 3: HD 音频并在本地自然拼接。';
   }
   updateTtsVoiceBindingHint();
 }
@@ -665,10 +692,8 @@ function hydrateForm(s) {
     $('youdaoEndpoint').value = s.endpoints.youdao || 'https://openapi.youdao.com/api';
     syncPresetDropdown('youdaoDomainPreset', 'youdaoModel');
 
-    $('ttsEngine').value =
-      s.tts.engine === 'edge-tts' || s.tts.engine === 'gemini-tts' || s.tts.engine === 'google-cloud-tts'
-        ? s.tts.engine
-        : 'edge-tts';
+    const validEngines = new Set(['edge-tts', 'google-free-tts', 'baidu-free-tts', 'gemini-tts', 'google-cloud-tts']);
+    $('ttsEngine').value = validEngines.has(s.tts.engine) ? s.tts.engine : 'edge-tts';
     $('ttsAuthMode').value = s.tts.authMode || 'service_account';
     $('englishAccent').value = s.tts.englishAccent === 'en-GB' ? 'en-GB' : 'en-US';
     $('googleTtsKey').value = s.apiKeys.googleTts || '';
@@ -744,7 +769,7 @@ function collectForm() {
     tts: {
       enabled: true,
       engine:
-        $('ttsEngine').value === 'edge-tts' || $('ttsEngine').value === 'gemini-tts' || $('ttsEngine').value === 'google-cloud-tts'
+        ['edge-tts', 'google-free-tts', 'baidu-free-tts', 'gemini-tts', 'google-cloud-tts'].includes($('ttsEngine').value)
           ? $('ttsEngine').value
           : 'edge-tts',
       defaultMigratedToEdge: true,
@@ -1430,6 +1455,8 @@ function runTtsTest(langKey) {
         : '极简与克制，让阅读与翻译在指尖自然流淌。';
 
   const isEdgeTts = next.tts.engine === 'edge-tts';
+  const isGoogleFree = next.tts.engine === 'google-free-tts';
+  const isBaiduFree = next.tts.engine === 'baidu-free-tts';
   const isGeminiTts = next.tts.engine === 'gemini-tts';
   const edgeVoice = next.tts.edgeVoice || 'en-US-AvaMultilingualNeural';
   const geminiTtsModel = next.tts.geminiTtsModel || 'gemini-3.8-flash-lite-tts';
@@ -1447,11 +1474,15 @@ function runTtsTest(langKey) {
     ttsTestStatusEl.className = 'test-msg';
     ttsTestStatusEl.textContent = isEdgeTts
       ? `正在请求微软神经语音（免 Key · ${edgeVoice.replace(/^(en-US|zh-CN|en-GB)-|MultilingualNeural$|Neural$/g, '')} · ${labelText}）…`
-      : isGeminiTts
-        ? `正在请求 Gemini-TTS（${geminiTtsModel} · ${voicePersona} · ${labelText}）…`
-        : isMix
-          ? `正在并行合成 Chirp 3: HD · ${voicePersona}（中文 + ${englishAccent === 'en-GB' ? '英音' : '美音'}混读）…`
-          : `正在请求 Google Cloud TTS（Chirp 3: HD · ${voicePersona} · ${labelText}）…`;
+      : isGoogleFree
+        ? `正在请求 Google 免费云端语音（免 Key · ${labelText}）…`
+        : isBaiduFree
+          ? `正在请求百度免费云端语音（免 Key · ${labelText}）…`
+          : isGeminiTts
+            ? `正在请求 Gemini-TTS（${geminiTtsModel} · ${voicePersona} · ${labelText}）…`
+            : isMix
+              ? `正在并行合成 Chirp 3: HD · ${voicePersona}（中文 + ${englishAccent === 'en-GB' ? '英音' : '美音'}混读）…`
+              : `正在请求 Google Cloud TTS（Chirp 3: HD · ${voicePersona} · ${labelText}）…`;
 
     const startedAt = Date.now();
     chrome.runtime.sendMessage(
@@ -1465,7 +1496,8 @@ function runTtsTest(langKey) {
           edgeVoice,
           ttsEngine: next.tts.engine,
           geminiTtsModel,
-          ttsStylePrompt: next.tts.ttsStylePrompt
+          ttsStylePrompt: next.tts.ttsStylePrompt,
+          bypassCache: true
         }
       },
       (res) => {
@@ -1528,6 +1560,9 @@ function runTtsTest(langKey) {
         const blob = new Blob([base64ToUint8Array(res.data.audioContent)], { type: safeMime });
         const blobUrl = URL.createObjectURL(blob);
         const audio = new Audio(blobUrl);
+        if (typeof res.data.playbackRate === 'number' && Number.isFinite(res.data.playbackRate) && res.data.playbackRate > 0) {
+          audio.playbackRate = Math.min(2.0, Math.max(0.6, res.data.playbackRate));
+        }
         currentTtsAudio = audio;
         currentTtsBlobUrl = blobUrl;
         audio.onended = () => {

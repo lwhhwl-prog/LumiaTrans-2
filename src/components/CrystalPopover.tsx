@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Volume2, Square, Copy, Check, Pin, X, AlertCircle, ArrowLeft, ArrowLeftRight, Settings, BookOpen, ChevronDown } from 'lucide-react';
+import { Volume2, Square, Copy, Check, Pin, X, AlertCircle, ArrowLeftRight, Settings, BookOpen, ChevronDown } from 'lucide-react';
 import {
   ALL_QUICK_PROVIDERS,
   PROVIDER_META,
@@ -46,7 +46,10 @@ interface CrystalPopoverProps {
   wordInsights?: WordInsightsResult | null;
   etymologyExpanded?: boolean;
   etymologyLoading?: boolean;
-  wordTrail?: string[];
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  backPreview?: string;
+  forwardPreview?: string;
   onTogglePin: () => void;
   onClose: () => void;
   onSwitchProvider: (provider: ProviderId) => void;
@@ -57,7 +60,8 @@ interface CrystalPopoverProps {
   onSpeakSentence?: (text: string, lang: 'en-US' | 'en-GB' | 'zh-CN') => void;
   onToggleEtymology?: () => void;
   onSelectCognate?: (word: string) => void;
-  onBackWordTrail?: () => void;
+  onNavigateBack?: () => void;
+  onNavigateForward?: () => void;
   vocabSaved?: boolean;
   vocabLookupCount?: number;
   vocabHotCount?: number;
@@ -66,6 +70,7 @@ interface CrystalPopoverProps {
   defaultTargetBookId?: string;
   onToggleVocab?: () => void;
   onToggleVocabInBook?: (bookId: string) => void;
+  onSetDefaultFavoriteBook?: (bookId: string) => void;
   onInspectInDict?: (word: string) => void;
   onOpenReader?: () => void;
   popoverFontSize?: number;
@@ -177,7 +182,10 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
   wordInsights = null,
   etymologyExpanded = false,
   etymologyLoading = false,
-  wordTrail = [],
+  canGoBack = false,
+  canGoForward = false,
+  backPreview = '',
+  forwardPreview = '',
   onTogglePin,
   onClose,
   onSwitchProvider,
@@ -188,7 +196,8 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
   onSpeakSentence,
   onToggleEtymology,
   onSelectCognate,
-  onBackWordTrail,
+  onNavigateBack,
+  onNavigateForward,
   vocabSaved = false,
   vocabLookupCount = 0,
   vocabHotCount = 0,
@@ -197,6 +206,7 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
   defaultTargetBookId = 'my-favorites',
   onToggleVocab,
   onToggleVocabInBook,
+  onSetDefaultFavoriteBook,
   onInspectInDict,
   onOpenReader,
   popoverFontSize = 14,
@@ -310,26 +320,31 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
     return () => window.cancelAnimationFrame(raf);
   }, [visible, etymologyExpanded, wordInsights?.etymology, anchor.y]);
 
-  // Keyboard 1-6 instant engine switching & Alt+Left cognate back trail while popover is visible
+  // Keyboard 1-6 instant engine switching & Alt+Left / Alt+Right lookup history navigation while popover is visible
   useEffect(() => {
     if (!visible) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && e.key === 'ArrowLeft' && wordTrail.length > 0 && onBackWordTrail) {
-        e.preventDefault();
-        onBackWordTrail();
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (
+      const isEditable = Boolean(
         target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable),
+      );
+      if (!isEditable && e.altKey && !e.metaKey && !e.ctrlKey) {
+        if (e.key === 'ArrowLeft' && canGoBack && onNavigateBack) {
+          e.preventDefault();
+          onNavigateBack();
+          return;
+        }
+        if (e.key === 'ArrowRight' && canGoForward && onNavigateForward) {
+          e.preventDefault();
+          onNavigateForward();
+          return;
+        }
       }
+      if (e.metaKey || e.ctrlKey || e.altKey || isEditable) return;
       const idx = Number(e.key) - 1;
       if (idx >= 0 && idx < orderedProviders.length && e.key >= '1' && e.key <= '6') {
         e.preventDefault();
@@ -355,7 +370,22 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [visible, moreMenuOpen, bookPickerOpen, orderedProviders, onSwitchProvider, wordTrail.length, onBackWordTrail, onToggleVocab, sourceText, translatedText, loading, vocabSaved]);
+  }, [
+    visible,
+    moreMenuOpen,
+    bookPickerOpen,
+    orderedProviders,
+    onSwitchProvider,
+    canGoBack,
+    canGoForward,
+    onNavigateBack,
+    onNavigateForward,
+    onToggleVocab,
+    sourceText,
+    translatedText,
+    loading,
+    vocabSaved,
+  ]);
 
   // Clean up any active drag/resize listener or timers on unmount
   useEffect(() => {
@@ -581,26 +611,60 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
               title="按住拖动窗口位置"
               className="relative z-10 shrink-0 flex items-center justify-between gap-2 px-3 py-2 rounded-t-[24px] border-b border-slate-900/[0.06] dark:border-white/[0.09] cursor-grab active:cursor-grabbing select-none touch-none"
             >
-              {wordTrail.length > 0 && onBackWordTrail ? (
-                <button
-                  type="button"
-                  onClick={onBackWordTrail}
-                  title={`返回上一个词：${wordTrail[wordTrail.length - 1]}`}
-                  className="inline-flex items-center gap-1 text-xs text-slate-700 hover:text-[#0071e3] dark:text-slate-200 dark:hover:text-[#60aeff] whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <ArrowLeft className="w-3 h-3 shrink-0" />
-                  <span className="max-w-[96px] truncate font-medium">{wordTrail[wordTrail.length - 1]}</span>
-                </button>
-              ) : (
+              <div className="inline-flex items-center gap-1 min-w-0 shrink-0">
                 <span className="font-display text-xs font-semibold text-slate-950 dark:text-white tracking-tight whitespace-nowrap shrink-0">
                   Lumina
-                  {elapsedMs !== null && !loading ? (
-                    <span className="ml-1.5 font-mono font-normal tabular-nums text-[10.5px] text-slate-400 dark:text-slate-500">
-                      {elapsedMs}ms
-                    </span>
-                  ) : null}
                 </span>
-              )}
+                <span
+                  className="inline-flex items-center gap-0.5 ml-0.5 shrink-0"
+                  role="group"
+                  aria-label="查询历史导航"
+                >
+                  <button
+                    type="button"
+                    disabled={!canGoBack}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (canGoBack && onNavigateBack) onNavigateBack();
+                    }}
+                    title={canGoBack ? `返回：${backPreview} (Alt+←)` : '暂无上一个查询'}
+                    aria-label={canGoBack ? `返回上一个查询：${backPreview}` : '暂无上一个查询'}
+                    className={`w-[18px] h-[20px] rounded-[5px] inline-flex items-center justify-center transition-colors duration-150 ${
+                      canGoBack
+                        ? 'text-slate-500 hover:text-[#0071e3] hover:bg-slate-900/[0.06] dark:text-slate-400 dark:hover:text-[#60aeff] dark:hover:bg-white/[0.1] cursor-pointer'
+                        : 'text-slate-400 dark:text-slate-500 opacity-[0.22] cursor-default'
+                    }`}
+                  >
+                    <svg width="7.5" height="7.5" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true">
+                      <path d="M5.75 1.35a.55.55 0 0 1 .85.46v4.38a.55.55 0 0 1-.85.46L1.95 4.46a.55.55 0 0 1 0-.92l3.8-2.19Z" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canGoForward}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (canGoForward && onNavigateForward) onNavigateForward();
+                    }}
+                    title={canGoForward ? `前进：${forwardPreview} (Alt+→)` : '暂无下一个查询'}
+                    aria-label={canGoForward ? `前进下一个查询：${forwardPreview}` : '暂无下一个查询'}
+                    className={`w-[18px] h-[20px] rounded-[5px] inline-flex items-center justify-center transition-colors duration-150 ${
+                      canGoForward
+                        ? 'text-slate-500 hover:text-[#0071e3] hover:bg-slate-900/[0.06] dark:text-slate-400 dark:hover:text-[#60aeff] dark:hover:bg-white/[0.1] cursor-pointer'
+                        : 'text-slate-400 dark:text-slate-500 opacity-[0.22] cursor-default'
+                    }`}
+                  >
+                    <svg width="7.5" height="7.5" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true">
+                      <path d="M2.25 1.35a.55.55 0 0 0-.85.46v4.38a.55.55 0 0 0 .85.46l3.8-2.19a.55.55 0 0 0 0-.92l-3.8-2.19Z" />
+                    </svg>
+                  </button>
+                </span>
+                {elapsedMs !== null && !loading ? (
+                  <span className="ml-0.5 font-mono font-normal tabular-nums text-[10.5px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                    {elapsedMs}ms
+                  </span>
+                ) : null}
+              </div>
 
               {/* Unified Compact Action Deck */}
               <div
@@ -673,7 +737,7 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
                           animate={{ opacity: 1, scale: 1, y: 0 }}
                           exit={{ opacity: 0, scale: 0.95, y: -4 }}
                           transition={{ duration: 0.14 }}
-                          className="crystal-popover absolute right-0 top-7 z-40 w-56 rounded-2xl p-2 text-[12px]"
+                          className="crystal-popover absolute right-0 top-7 z-40 w-64 rounded-2xl p-2 text-[12px]"
                         >
                           <div className="px-2 py-1 text-[10.5px] font-medium text-slate-400 dark:text-slate-500 flex items-center justify-between">
                             <span>
@@ -683,7 +747,7 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
                                 : ''}
                             </span>
                           </div>
-                          <div className="max-h-52 overflow-y-auto crystal-scroll divide-y divide-slate-900/[0.05] dark:divide-white/[0.06]">
+                          <div className="max-h-56 overflow-y-auto crystal-scroll divide-y divide-slate-900/[0.05] dark:divide-white/[0.06]">
                             {sortedWordbooks.map((book) => {
                               const memberIds = wordInsights?.dictInfo?.inBooks?.map((b) => b.id) || [];
                               const isInBook =
@@ -691,28 +755,45 @@ export const CrystalPopover: React.FC<CrystalPopoverProps> = React.memo(({
                                 (book.id === defaultTargetBookId && vocabSaved);
                               const isDefaultBook = book.id === defaultTargetBookId;
                               return (
-                                <button
+                                <div
                                   key={book.id}
-                                  type="button"
-                                  onClick={() => onToggleVocabInBook(book.id)}
-                                  className="w-full px-2 py-1.5 flex items-center justify-between gap-2 text-left rounded-lg hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                                  className="group/row flex items-center gap-1 rounded-lg hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.06] transition-colors"
                                 >
-                                  <span className="min-w-0 flex items-center gap-1.5 truncate">
-                                    <span className="truncate text-slate-700 dark:text-slate-200">{book.name}</span>
-                                    {isDefaultBook && (
-                                      <span className="text-[10px] font-medium text-[#0071e3] dark:text-[#60aeff] shrink-0">
-                                        默认
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleVocabInBook(book.id)}
+                                    className="flex-1 min-w-0 px-2 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+                                  >
+                                    <span className="min-w-0 flex items-center gap-1.5 truncate">
+                                      <span className="truncate text-slate-700 dark:text-slate-200">{book.name}</span>
+                                      {isDefaultBook && (
+                                        <span className="text-[10px] font-semibold text-[#0071e3] dark:text-[#60aeff] shrink-0">
+                                          默认
+                                        </span>
+                                      )}
+                                    </span>
+                                    {isInBook ? (
+                                      <Check className="w-3.5 h-3.5 text-[#0071e3] dark:text-[#60aeff] shrink-0" />
+                                    ) : (
+                                      <span className="text-[10.5px] text-slate-400 shrink-0 tabular-nums">
+                                        {book.totalCount}
                                       </span>
                                     )}
-                                  </span>
-                                  {isInBook ? (
-                                    <Check className="w-3.5 h-3.5 text-[#0071e3] dark:text-[#60aeff] shrink-0" />
-                                  ) : (
-                                    <span className="text-[10.5px] text-slate-400 shrink-0 tabular-nums">
-                                      {book.totalCount}
-                                    </span>
+                                  </button>
+                                  {!isDefaultBook && onSetDefaultFavoriteBook && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onSetDefaultFavoriteBook(book.id);
+                                      }}
+                                      title={`将「${book.name}」设为默认收藏词本`}
+                                      className="mr-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium text-slate-400 hover:text-[#0071e3] hover:bg-[#0071e3]/10 dark:hover:text-[#60aeff] dark:hover:bg-[#60aeff]/15 opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                                    >
+                                      设为默认
+                                    </button>
                                   )}
-                                </button>
+                                </div>
                               );
                             })}
                           </div>

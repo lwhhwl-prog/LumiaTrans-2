@@ -41,7 +41,71 @@
   let savedCardSize = { width: 376, height: null };
   let etymologyExpanded = true;
   let wordInsightsSeq = 0;
-  let wordTrail = [];
+  let activeStreamPortRef = null;
+  const LOOKUP_HISTORY_MAX = 25;
+  function getLookupHistoryApi() {
+    const core = globalThis.LuminaCore && globalThis.LuminaCore.lookupHistory;
+    if (core) return core;
+    const norm = (t) => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const preview = (t, max = 16) => {
+      const c = String(t || '').trim().replace(/\s+/g, ' ');
+      const arr = Array.from(c);
+      return arr.length <= max ? c : `${arr.slice(0, max).join('')}…`;
+    };
+    return {
+      createLookupHistory: (maxSize = LOOKUP_HISTORY_MAX) => ({ entries: [], index: -1, maxSize }),
+      pushLookupHistory: (st, sourceText, snapshot, now = Date.now()) => {
+        const clean = String(sourceText || '').trim();
+        const key = norm(clean);
+        if (!key) return st;
+        const cur = st.index >= 0 && st.index < st.entries.length ? st.entries[st.index] : null;
+        if (cur && cur.key === key) {
+          const next = st.entries.slice();
+          next[st.index] = { key, sourceText: clean, snapshot, updatedAt: now };
+          return { ...st, entries: next };
+        }
+        const head = st.index >= 0 ? st.entries.slice(0, st.index + 1) : [];
+        head.push({ key, sourceText: clean, snapshot, updatedAt: now });
+        const trimmed = head.length > st.maxSize ? head.slice(head.length - st.maxSize) : head;
+        return { ...st, entries: trimmed, index: trimmed.length - 1 };
+      },
+      updateLookupHistorySnapshot: (st, sourceText, updater, now = Date.now()) => {
+        const key = norm(sourceText);
+        if (!key || st.index < 0 || st.index >= st.entries.length) return st;
+        const cur = st.entries[st.index];
+        if (!cur || cur.key !== key) return st;
+        const next = st.entries.slice();
+        next[st.index] = { ...cur, snapshot: updater(cur.snapshot), updatedAt: now };
+        return { ...st, entries: next };
+      },
+      stepLookupHistory: (st, delta) => {
+        const idx = st.index + delta;
+        if (idx < 0 || idx >= st.entries.length) return { state: st, entry: null };
+        const next = { ...st, index: idx };
+        return { state: next, entry: next.entries[idx] || null };
+      },
+      getLookupHistoryMeta: (st) => {
+        const size = st.entries.length;
+        const idx = st.index;
+        const canBack = idx > 0 && idx < size;
+        const canForward = idx >= 0 && idx < size - 1;
+        const prevEntry = canBack ? st.entries[idx - 1] : null;
+        const nextEntry = canForward ? st.entries[idx + 1] : null;
+        return {
+          canBack,
+          canForward,
+          prevEntry,
+          nextEntry,
+          currentEntry: idx >= 0 && idx < size ? st.entries[idx] : null,
+          backPreview: prevEntry ? preview(prevEntry.sourceText) : '',
+          forwardPreview: nextEntry ? preview(nextEntry.sourceText) : '',
+          size,
+          index: idx
+        };
+      }
+    };
+  }
+  let lookupHistoryState = getLookupHistoryApi().createLookupHistory(LOOKUP_HISTORY_MAX);
   let currentWordInsights = {
     word: '',
     fromTarget: false,
@@ -73,6 +137,22 @@
   let vocabMap = new Map();
   let defaultFavoriteBookId = 'my-favorites';
   let customBooksList = [];
+  let presetBookOverrides = {};
+  const presetWordCheckCache = new Map(); // key `${bookId}:${wordKey}` -> boolean
+  const presetWordCheckPending = new Set();
+  const PRESET_WORDBOOK_NAMES = {
+    'preset-primary': '小学核心词汇',
+    'preset-junior': '初中中考核心词',
+    'preset-senior': '高中高考核心词',
+    'preset-cet4': '大学英语四级 (CET-4)',
+    'preset-cet6': '大学英语六级 (CET-6)',
+    'preset-kaoyan': '考研英语核心词',
+    'preset-toefl': '托福核心词汇 (TOEFL)',
+    'preset-toefl-xdf': '新东方托福核心 · 词以类记',
+    'preset-ielts': '雅思核心词汇 (IELTS)',
+    'preset-gre': 'GRE 红宝书精选',
+    'preset-toeic': '托业商务全量词 (TOEIC)'
+  };
   let vocabSettings = { highlightEnabled: true, disabledHosts: [] };
   let lastSelectionContext = '';
 
@@ -91,7 +171,17 @@
           id: book.id,
           name: String(book.name || '自定义单词本'),
           isCustom: true,
+          isPreset: false,
           wordSet
+        };
+      }
+      if (PRESET_WORDBOOK_NAMES[defaultFavoriteBookId]) {
+        return {
+          id: defaultFavoriteBookId,
+          name: PRESET_WORDBOOK_NAMES[defaultFavoriteBookId],
+          isCustom: false,
+          isPreset: true,
+          wordSet: null
         };
       }
     }
@@ -99,14 +189,57 @@
       id: 'my-favorites',
       name: '我的生词本',
       isCustom: false,
+      isPreset: false,
       wordSet: null
     };
+  }
+
+  function requestPresetBookWordCheck(bookId, key) {
+    if (!bookId || !key) return;
+    const cacheKey = `${bookId}:${key}`;
+    if (presetWordCheckCache.has(cacheKey) || presetWordCheckPending.has(cacheKey)) return;
+    presetWordCheckPending.add(cacheKey);
+    safeSendMessage(
+      { type: 'LUMINA_CHECK_BOOK_WORD', payload: { bookId, word: key } },
+      (res) => {
+        presetWordCheckPending.delete(cacheKey);
+        if (res?.ok && res.data && typeof res.data.saved === 'boolean') {
+          presetWordCheckCache.set(cacheKey, res.data.saved);
+          updateVocabButtonUI(false);
+        }
+      }
+    );
   }
 
   function isWordSavedInDefaultBook(key) {
     if (!key) return false;
     const meta = getActiveFavoriteBookMeta();
-    return meta.isCustom ? Boolean(meta.wordSet && meta.wordSet.has(key)) : vocabMap.has(key);
+    if (meta.isCustom) {
+      return Boolean(meta.wordSet && meta.wordSet.has(key));
+    }
+    if (meta.isPreset) {
+      const ov = presetBookOverrides?.[meta.id];
+      if (ov && typeof ov === 'object') {
+        const removed = Array.isArray(ov.removed) ? ov.removed : [];
+        if (removed.some((w) => normalizeVocabKey(w) === key)) return false;
+        const added = Array.isArray(ov.added) ? ov.added : [];
+        if (added.some((it) => normalizeVocabKey(Array.isArray(it) ? it[0] : it) === key)) return true;
+      }
+      const cacheKey = `${meta.id}:${key}`;
+      if (presetWordCheckCache.has(cacheKey)) {
+        return Boolean(presetWordCheckCache.get(cacheKey));
+      }
+      const inBooks = currentWordInsights?.dictInfo?.inBooks;
+      if (
+        Array.isArray(inBooks) &&
+        normalizeVocabKey(currentWordInsights?.word) === key
+      ) {
+        return inBooks.some((b) => b && b.id === meta.id);
+      }
+      requestPresetBookWordCheck(meta.id, key);
+      return false;
+    }
+    return vocabMap.has(key);
   }
   let vocabStyleEl = null;
   let highlightScanTimer = null;
@@ -288,7 +421,8 @@
           'luminaVocabSettings',
           'luminaProviderOrder',
           'luminaExtVocabPrefs',
-          'luminaExtCustomBooks'
+          'luminaExtCustomBooks',
+          'luminaExtPresetBookOverrides'
         ],
         (res) => {
           if (chrome.runtime.lastError) return;
@@ -332,6 +466,9 @@
           }
           if (Array.isArray(res?.luminaExtCustomBooks)) {
             customBooksList = res.luminaExtCustomBooks;
+          }
+          if (res?.luminaExtPresetBookOverrides && typeof res.luminaExtPresetBookOverrides === 'object') {
+            presetBookOverrides = res.luminaExtPresetBookOverrides;
           }
           rebuildVocabIndex(Array.isArray(res?.luminaVocab) ? res.luminaVocab : []);
         }
@@ -395,6 +532,15 @@
       customBooksList = Array.isArray(changes.luminaExtCustomBooks.newValue)
         ? changes.luminaExtCustomBooks.newValue
         : [];
+      updateVocabButtonUI(false);
+    }
+    if (changes.luminaExtPresetBookOverrides) {
+      presetBookOverrides =
+        changes.luminaExtPresetBookOverrides.newValue &&
+        typeof changes.luminaExtPresetBookOverrides.newValue === 'object'
+          ? changes.luminaExtPresetBookOverrides.newValue
+          : {};
+      presetWordCheckCache.clear();
       updateVocabButtonUI(false);
     }
     if (changes.luminaVocabSettings?.newValue) {
@@ -643,6 +789,14 @@
 
     .lumina-header:active { cursor: grabbing; }
 
+    .lumina-brand-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      min-width: 0;
+    }
+
     .lumina-brand {
       color: var(--text-primary);
       font-size: 12px;
@@ -650,6 +804,39 @@
       letter-spacing: -0.01em;
       white-space: nowrap;
       flex-shrink: 0;
+    }
+
+    .lumina-nav-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      margin-left: 2px;
+      flex-shrink: 0;
+    }
+
+    .lumina-nav-btn {
+      width: 18px;
+      height: 20px;
+      padding: 0;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, opacity 140ms ease;
+    }
+
+    .lumina-nav-btn:hover:not(:disabled) {
+      background: var(--btn-hover);
+      color: var(--accent);
+    }
+
+    .lumina-nav-btn:disabled {
+      opacity: 0.22;
+      cursor: default;
     }
 
     .lumina-lang-btn {
@@ -955,33 +1142,6 @@
       line-height: 1.55;
       color: var(--text-secondary);
       word-break: break-word;
-    }
-
-    .lumina-back-btn {
-      display: none;
-      align-items: center;
-      gap: 3px;
-      border: none;
-      background: transparent;
-      color: var(--accent);
-      font-size: 11.5px;
-      font-weight: 500;
-      padding: 2px 6px;
-      border-radius: 7px;
-      cursor: pointer;
-      max-width: 112px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      transition: background 140ms ease;
-    }
-
-    .lumina-back-btn.visible {
-      display: inline-flex;
-    }
-
-    .lumina-back-btn:hover {
-      background: var(--btn-hover);
     }
 
     .lumina-phonetic-row {
@@ -1632,7 +1792,7 @@
     close: ['M18 6L6 18', 'M6 6l12 12']
   };
 
-  let rootEl, backTrailBtn, langMetaEl, lookupMetaEl, sourceColEl, targetColEl, sourceTextEl, phoneticRowEl, dictInfoEl, etymBoxEl, exampleBoxEl, targetContainerEl, sourceSpeakBtn, targetSpeakBtn, copyBtn, pinBtn, vocabBtn, youdaoDictLink, ttsHintEl, moreTriggerBtn, moreTriggerLabelEl, moreMenuEl, providerSwitchEl, providerPillEl;
+  let rootEl, navBackBtn, navForwardBtn, langMetaEl, lookupMetaEl, sourceColEl, targetColEl, sourceTextEl, phoneticRowEl, dictInfoEl, etymBoxEl, exampleBoxEl, targetContainerEl, sourceSpeakBtn, targetSpeakBtn, copyBtn, pinBtn, vocabBtn, youdaoDictLink, ttsHintEl, moreTriggerBtn, moreTriggerLabelEl, moreMenuEl, providerSwitchEl, providerPillEl;
   let recallCardEl, recallWordEl, recallMetaEl, recallPhoneticEl, recallTransEl, recallSpeakBtn, recallMasterBtn, recallMuteSiteBtn;
   let providerBtns = {};
   let moreMenuBtns = {};
@@ -1895,18 +2055,63 @@
     const header = document.createElement('div');
     header.className = 'lumina-header';
 
+    const brandGroup = document.createElement('div');
+    brandGroup.className = 'lumina-brand-group';
+
     const brand = document.createElement('span');
     brand.className = 'lumina-brand';
     brand.textContent = 'Lumina';
 
-    backTrailBtn = document.createElement('button');
-    backTrailBtn.type = 'button';
-    backTrailBtn.className = 'lumina-back-btn';
-    backTrailBtn.title = '返回上一个词（快捷键 Alt+←）';
-    backTrailBtn.addEventListener('click', (e) => {
+    const createTriangleSvg = (dir) => {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', '7.5');
+      svg.setAttribute('height', '7.5');
+      svg.setAttribute('viewBox', '0 0 8 8');
+      svg.setAttribute('fill', 'currentColor');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute(
+        'd',
+        dir === 'left'
+          ? 'M5.75 1.35a.55.55 0 0 1 .85.46v4.38a.55.55 0 0 1-.85.46L1.95 4.46a.55.55 0 0 1 0-.92l3.8-2.19Z'
+          : 'M2.25 1.35a.55.55 0 0 0-.85.46v4.38a.55.55 0 0 0 .85.46l3.8-2.19a.55.55 0 0 0 0-.92l-3.8-2.19Z'
+      );
+      svg.appendChild(path);
+      return svg;
+    };
+
+    const navGroup = document.createElement('span');
+    navGroup.className = 'lumina-nav-group';
+    navGroup.setAttribute('role', 'group');
+    navGroup.setAttribute('aria-label', '查询历史导航');
+
+    navBackBtn = document.createElement('button');
+    navBackBtn.type = 'button';
+    navBackBtn.className = 'lumina-nav-btn';
+    navBackBtn.disabled = true;
+    navBackBtn.title = '暂无上一个查询';
+    navBackBtn.setAttribute('aria-label', '暂无上一个查询');
+    navBackBtn.appendChild(createTriangleSvg('left'));
+    navBackBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      stepBackWordTrail();
+      navigateLookupHistory(-1);
     });
+
+    navForwardBtn = document.createElement('button');
+    navForwardBtn.type = 'button';
+    navForwardBtn.className = 'lumina-nav-btn';
+    navForwardBtn.disabled = true;
+    navForwardBtn.title = '暂无下一个查询';
+    navForwardBtn.setAttribute('aria-label', '暂无下一个查询');
+    navForwardBtn.appendChild(createTriangleSvg('right'));
+    navForwardBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigateLookupHistory(1);
+    });
+
+    navGroup.append(navBackBtn, navForwardBtn);
+    brandGroup.append(brand, navGroup);
 
     const actions = document.createElement('div');
     actions.className = 'lumina-actions';
@@ -1987,7 +2192,7 @@
     closeBtn.addEventListener('click', () => hideCard(true));
 
     actions.append(langMetaEl, vocabBtn, youdaoDictLink, pinBtn, copyBtn, settingsBtn, closeBtn);
-    header.append(backTrailBtn, brand, lookupMetaEl, actions);
+    header.append(brandGroup, lookupMetaEl, actions);
     makeDraggable(header, cardEl);
 
     // Lightweight 0ms Hover Recall Mini-Card for In-Page Vocabulary Underlines
@@ -2304,9 +2509,13 @@
     const label =
       engine === 'edge-tts'
         ? '微软神经语音（免 Key）'
-        : engine === 'gemini-tts'
-          ? 'Gemini-TTS'
-          : 'Google Cloud TTS';
+        : engine === 'google-free-tts'
+          ? 'Google 免费云端语音'
+          : engine === 'baidu-free-tts'
+            ? '百度免费云端语音'
+            : engine === 'gemini-tts'
+              ? 'Gemini-TTS'
+              : 'Google Cloud TTS';
     if (ttsHintEl) {
       ttsHintEl.textContent = '单词本';
       ttsHintEl.title = fallbackNotice || `直达单词本对应词条 · ${label}`;
@@ -2670,7 +2879,7 @@
     activeAudioRole = null;
   }
 
-  async function playViaWebAudio(audioContent, reqId) {
+  async function playViaWebAudio(audioContent, reqId, playbackRate = 1.0) {
     const ctx = unlockAudioContextSync();
     if (!ctx) throw new Error('Web Audio API 不可用');
     if (ctx.state === 'suspended') {
@@ -2684,6 +2893,9 @@
     if (reqId !== speechRequestSeq) return;
     const source = ctx.createBufferSource();
     source.buffer = decoded;
+    if (typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0) {
+      source.playbackRate.value = Math.min(2.0, Math.max(0.6, playbackRate));
+    }
     source.connect(ctx.destination);
     currentSourceNode = source;
     source.onended = () => {
@@ -2694,13 +2906,13 @@
     source.start(0);
   }
 
-  async function playViaOffscreen(audioContent, mimeType, reqId) {
+  async function playViaOffscreen(audioContent, mimeType, reqId, playbackRate = 1.0) {
     const playbackId = `lumina-${Date.now()}-${reqId}`;
     return new Promise((resolve, reject) => {
       safeSendMessage(
         {
           type: 'LUMINA_PLAY_OFFSCREEN_AUDIO',
-          payload: { audioContent, mimeType, playbackId }
+          payload: { audioContent, mimeType, playbackId, playbackRate }
         },
         (res) => {
           if (reqId !== speechRequestSeq) {
@@ -2719,7 +2931,7 @@
     });
   }
 
-  async function playViaBlobAudio(audioContent, mimeType, reqId) {
+  async function playViaBlobAudio(audioContent, mimeType, reqId, playbackRate = 1.0) {
     const safeMime = mimeType === 'audio/mp3' ? 'audio/mpeg' : (mimeType || 'audio/mpeg');
     const bytes = base64ToUint8Array(audioContent);
     const blob = new Blob([bytes], { type: safeMime });
@@ -2729,6 +2941,9 @@
       return;
     }
     const audio = new Audio(blobUrl);
+    if (typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0) {
+      audio.playbackRate = Math.min(2.0, Math.max(0.6, playbackRate));
+    }
     currentAudio = audio;
     currentBlobUrl = blobUrl;
     audio.onended = () => stopAudio();
@@ -2758,10 +2973,10 @@
     });
   }
 
-  async function playSynthesizedAudio(audioContent, mimeType, reqId) {
+  async function playSynthesizedAudio(audioContent, mimeType, reqId, playbackRate = 1.0) {
     // Layer 1: Chrome MV3 Offscreen Document (runs in extension origin — 100% immune to host webpage CSP & autoplay policies)
     try {
-      await playViaOffscreen(audioContent, mimeType, reqId);
+      await playViaOffscreen(audioContent, mimeType, reqId, playbackRate);
       return;
     } catch {
       if (reqId !== speechRequestSeq) return;
@@ -2769,14 +2984,14 @@
 
     // Layer 2: Gesture-unlocked Web Audio API (decodes ArrayBuffer in memory — also immune to CSP media-src)
     try {
-      await playViaWebAudio(audioContent, reqId);
+      await playViaWebAudio(audioContent, reqId, playbackRate);
       return;
     } catch {
       if (reqId !== speechRequestSeq) return;
     }
 
     // Layer 3: Standard Blob Audio fallback
-    await playViaBlobAudio(audioContent, mimeType, reqId);
+    await playViaBlobAudio(audioContent, mimeType, reqId, playbackRate);
   }
 
   function speakWithSystemTts(text, lang, meta, reqId) {
@@ -2887,7 +3102,12 @@
           return;
         }
         try {
-          await playSynthesizedAudio(response.data.audioContent, response.data.mimeType, reqId);
+          await playSynthesizedAudio(
+            response.data.audioContent,
+            response.data.mimeType,
+            reqId,
+            response.data.playbackRate
+          );
         } catch {
           speakWithSystemTts(text, lang, null, reqId);
         }
@@ -2922,7 +3142,12 @@
           return;
         }
         try {
-          await playSynthesizedAudio(response.data.audioContent, response.data.mimeType, reqId);
+          await playSynthesizedAudio(
+            response.data.audioContent,
+            response.data.mimeType,
+            reqId,
+            response.data.playbackRate
+          );
         } catch {
           speakWithSystemTts(word, accent, null, reqId);
         }
@@ -2968,36 +3193,124 @@
     targetContainerEl.replaceChildren(wrap);
   }
 
-  function updateBackTrailButton() {
-    if (!backTrailBtn) return;
-    if (wordTrail.length > 0) {
-      const prevWord = wordTrail[wordTrail.length - 1];
-      backTrailBtn.replaceChildren(createSvg(ICONS.back, 12), document.createTextNode(prevWord));
-      backTrailBtn.classList.add('visible');
-    } else {
-      backTrailBtn.textContent = '';
-      backTrailBtn.classList.remove('visible');
+  function cloneWordInsightsSnapshot(wi) {
+    if (!wi) {
+      return {
+        word: '',
+        fromTarget: false,
+        phoneticUs: '',
+        phoneticUk: '',
+        quickTranslation: '',
+        exampleSentence: '',
+        exampleSentenceZh: '',
+        dictInfo: null,
+        etymology: null,
+        loadingEtymology: false
+      };
     }
+    return {
+      word: wi.word || '',
+      fromTarget: Boolean(wi.fromTarget),
+      phoneticUs: wi.phoneticUs || '',
+      phoneticUk: wi.phoneticUk || '',
+      quickTranslation: wi.quickTranslation || '',
+      exampleSentence: wi.exampleSentence || '',
+      exampleSentenceZh: wi.exampleSentenceZh || '',
+      dictInfo: wi.dictInfo ? { ...wi.dictInfo } : null,
+      etymology: wi.etymology ? { ...wi.etymology } : null,
+      loadingEtymology: false
+    };
   }
 
-  function stepBackWordTrail() {
-    if (wordTrail.length === 0) return;
-    const prevWord = wordTrail.pop();
-    updateBackTrailButton();
-    if (prevWord) {
-      runTranslation(prevWord, undefined, undefined, { keepTrail: true });
+  function updateHistoryNavButtons() {
+    if (!navBackBtn || !navForwardBtn) return;
+    const meta = getLookupHistoryApi().getLookupHistoryMeta(lookupHistoryState);
+    navBackBtn.disabled = !meta.canBack;
+    navBackBtn.title = meta.canBack ? `返回：${meta.backPreview} (Alt+←)` : '暂无上一个查询';
+    navBackBtn.setAttribute(
+      'aria-label',
+      meta.canBack ? `返回上一个查询：${meta.backPreview}` : '暂无上一个查询'
+    );
+    navForwardBtn.disabled = !meta.canForward;
+    navForwardBtn.title = meta.canForward ? `前进：${meta.forwardPreview} (Alt+→)` : '暂无下一个查询';
+    navForwardBtn.setAttribute(
+      'aria-label',
+      meta.canForward ? `前进下一个查询：${meta.forwardPreview}` : '暂无下一个查询'
+    );
+  }
+
+  function pushLookupHistoryRecord(text, snapshot) {
+    lookupHistoryState = getLookupHistoryApi().pushLookupHistory(lookupHistoryState, text, snapshot);
+    updateHistoryNavButtons();
+  }
+
+  function patchActiveLookupHistoryRecord(text, updater) {
+    lookupHistoryState = getLookupHistoryApi().updateLookupHistorySnapshot(lookupHistoryState, text, updater);
+  }
+
+  function navigateLookupHistory(delta) {
+    const res = getLookupHistoryApi().stepLookupHistory(lookupHistoryState, delta);
+    if (!res || !res.entry) return;
+    lookupHistoryState = res.state;
+    updateHistoryNavButtons();
+
+    translateRequestSeq += 1;
+    wordInsightsSeq += 1;
+    if (activeStreamPortRef) {
+      try { activeStreamPortRef.disconnect(); } catch { /* ignore */ }
+      activeStreamPortRef = null;
+    }
+    if (cardEl) cardEl.classList.remove('is-loading');
+    stopAudio();
+
+    const entry = res.entry;
+    const snap = entry.snapshot || {};
+    currentState.sourceText = entry.sourceText;
+    currentState.translatedText = snap.translatedText || '';
+    currentState.sourceLang = snap.sourceLang || 'en-US';
+    currentState.targetLang = snap.targetLang || settings.targetLang || 'zh-CN';
+    if (snap.provider) {
+      currentState.provider = snap.provider;
+    }
+
+    sourceTextEl.textContent = entry.sourceText;
+    if (langMetaEl) {
+      const sLbl = currentState.sourceLang.startsWith('zh')
+        ? '中文'
+        : currentState.sourceLang.split('-')[0].toUpperCase();
+      const tLbl = currentState.targetLang.startsWith('zh')
+        ? '中文'
+        : currentState.targetLang.split('-')[0].toUpperCase();
+      langMetaEl.textContent = `${sLbl} ⇄ ${tLbl}`;
+    }
+    updateProviderButtons(false);
+    updateTtsHint(snap.fallbackNotice || '');
+    currentHotLookupCount = 0;
+
+    if (snap.translatedText) {
+      targetContainerEl.textContent = snap.translatedText;
+      currentWordInsights = cloneWordInsightsSnapshot(snap.wordInsights);
+      renderPhoneticStrip();
+      renderWordDictAndExample();
+      renderWordEtymologySection();
+      if (youdaoDictLink) {
+        const linkWord =
+          extractLookupEnglishWord(entry.sourceText) ||
+          (currentState.targetLang.startsWith('en') ? extractTranslatedEnglishWord(snap.translatedText) : '');
+        youdaoDictLink.href = linkWord
+          ? `https://dict.youdao.com/w/${encodeURIComponent(linkWord)}/`
+          : 'https://dict.youdao.com/';
+      }
+      updateVocabButtonUI(false);
+    } else {
+      runTranslation(entry.sourceText, snap.provider, snap.targetLang, { fromHistory: true });
     }
   }
 
   function jumpToCognateWord(nextWord) {
     const clean = extractLookupEnglishWord(nextWord);
     if (!clean) return;
-    if (currentState.sourceText && currentState.sourceText.toLowerCase() !== clean.toLowerCase()) {
-      wordTrail.push(currentState.sourceText);
-      if (wordTrail.length > 8) wordTrail.shift();
-    }
-    updateBackTrailButton();
-    runTranslation(clean, undefined, 'zh-CN', { keepTrail: true });
+    runTranslation(clean, undefined, 'zh-CN');
   }
 
   function renderPhoneticStrip() {
@@ -3323,6 +3636,10 @@
       renderPhoneticStrip();
       renderWordDictAndExample();
       renderWordEtymologySection();
+      patchActiveLookupHistoryRecord(currentState.sourceText, (prev) => ({
+        ...prev,
+        wordInsights: cloneWordInsightsSnapshot(currentWordInsights)
+      }));
       return;
     }
 
@@ -3398,6 +3715,11 @@
         }
         renderPhoneticStrip();
         renderWordEtymologySection();
+        updateVocabButtonUI(false);
+        patchActiveLookupHistoryRecord(currentState.sourceText, (prev) => ({
+          ...prev,
+          wordInsights: cloneWordInsightsSnapshot(currentWordInsights)
+        }));
       }
     );
   }
@@ -3417,7 +3739,7 @@
     }
     const key = normalizeVocabKey(candidate.word);
     const favMeta = getActiveFavoriteBookMeta();
-    const savedEntry = favMeta.isCustom ? null : vocabMap.get(key);
+    const savedEntry = favMeta.isCustom || favMeta.isPreset ? null : vocabMap.get(key);
     const isSaved = isWordSavedInDefaultBook(key);
     const showHotHint = !isSaved && currentHotLookupCount >= 3;
     vocabBtn.classList.toggle('saved', isSaved);
@@ -3508,6 +3830,23 @@
           updateVocabButtonUI(false);
           showTtsStatusHint(`已从「${bookName}」移除`, false);
         }
+      } else if (res.data?.isPreset || PRESET_WORDBOOK_NAMES[bookId]) {
+        if (res.data?.override) {
+          presetBookOverrides = { ...presetBookOverrides, [bookId]: res.data.override };
+        } else {
+          const nextOv = { ...presetBookOverrides };
+          delete nextOv[bookId];
+          presetBookOverrides = nextOv;
+        }
+        presetWordCheckCache.set(`${bookId}:${key}`, Boolean(res.data?.saved));
+        if (res.data?.saved) {
+          currentHotLookupCount = 0;
+          updateVocabButtonUI(true);
+          showTtsStatusHint(`已收入「${bookName}」（${candidate.word}）`, false);
+        } else {
+          updateVocabButtonUI(false);
+          showTtsStatusHint(`已从「${bookName}」移除`, false);
+        }
       } else {
         // Sync local customBooksList immediately so UI reflects toggle without waiting for storage event
         const idx = customBooksList.findIndex((b) => b && b.id === bookId);
@@ -3542,10 +3881,6 @@
 
   function runTranslation(text, providerOverride, targetLangOverride, options = {}) {
     const reqSeq = ++translateRequestSeq;
-    if (!options.keepTrail && !providerOverride && !targetLangOverride) {
-      wordTrail = [];
-      updateBackTrailButton();
-    }
     currentState.sourceText = text;
     currentState.translatedText = '';
     if (providerOverride) {
@@ -3555,6 +3890,19 @@
     const resolvedProvider = providerOverride || (settingsLoaded ? settings.provider : undefined);
     currentState.provider = resolvedProvider || settings.provider || 'deepseek';
     const desiredTarget = targetLangOverride || (settingsLoaded ? settings.targetLang : undefined);
+    const initialTarget = desiredTarget || settings.targetLang || 'zh-CN';
+    if (!options.fromHistory) {
+      pushLookupHistoryRecord(text, {
+        translatedText: '',
+        sourceLang: initialTarget.startsWith('zh') ? 'en-US' : 'zh-CN',
+        targetLang: initialTarget,
+        provider: currentState.provider,
+        fallbackNotice: '',
+        wordInsights: null
+      });
+    } else {
+      updateHistoryNavButtons();
+    }
     sourceTextEl.textContent = text;
     updateVocabButtonUI(false);
     updateProviderButtons(Boolean(providerOverride));
@@ -3577,7 +3925,6 @@
     if (resolvedProvider) payload.provider = resolvedProvider;
     if (desiredTarget) payload.targetLang = desiredTarget;
 
-    let activeStreamPort = null;
     let streamRafId = null;
     let pendingStreamText = '';
 
@@ -3604,9 +3951,21 @@
           settingsLoaded = true;
           updateProviderButtons(true);
         }
-        updateTtsHint(overrideFallbackNotice || d.fallbackNotice || '');
+        const finalNotice = overrideFallbackNotice || d.fallbackNotice || '';
+        updateTtsHint(finalNotice);
         langMetaEl.textContent = `${d.sourceLang.startsWith('zh') ? '中文' : d.sourceLang.split('-')[0].toUpperCase()} ⇄ ${d.targetLang.startsWith('zh') ? '中文' : d.targetLang.split('-')[0].toUpperCase()}`;
         targetContainerEl.textContent = d.translatedText;
+
+        patchActiveLookupHistoryRecord(text, (prev) => ({
+          ...prev,
+          translatedText: d.translatedText,
+          sourceLang: d.sourceLang,
+          targetLang: d.targetLang,
+          provider: currentState.provider,
+          fallbackNotice: finalNotice,
+          wordInsights:
+            currentWordInsights.word ? cloneWordInsightsSnapshot(currentWordInsights) : prev.wordInsights
+        }));
 
         if (!lookupWord) {
           const translatedWord =
@@ -3628,7 +3987,7 @@
         const candidate = resolveCurrentEnglishVocab();
         if (candidate) {
           const key = normalizeVocabKey(candidate.word);
-          const isFreshLookup = !providerOverride && !targetLangOverride;
+          const isFreshLookup = !providerOverride && !targetLangOverride && !options.fromHistory;
           const insightsMatch =
             currentWordInsights.word &&
             normalizeVocabKey(currentWordInsights.word) === key;
@@ -3670,11 +4029,11 @@
 
       if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.connect === 'function') {
         try {
-          if (activeStreamPort) {
-            try { activeStreamPort.disconnect(); } catch { /* ignore */ }
+          if (activeStreamPortRef) {
+            try { activeStreamPortRef.disconnect(); } catch { /* ignore */ }
           }
           const port = chrome.runtime.connect({ name: 'lumina-translate-stream' });
-          activeStreamPort = port;
+          activeStreamPortRef = port;
           let settled = false;
 
           port.onMessage.addListener((msg) => {
@@ -3711,7 +4070,7 @@
           });
 
           port.onDisconnect.addListener(() => {
-            if (activeStreamPort === port) activeStreamPort = null;
+            if (activeStreamPortRef === port) activeStreamPortRef = null;
             if (!settled && reqSeq === translateRequestSeq) {
               const lastErr = chrome.runtime?.lastError?.message || '';
               if (/invalidated/i.test(lastErr)) {
@@ -3795,8 +4154,7 @@
       requestAnimationFrame(() => syncProviderPill(false));
     }
 
-    wordTrail = [];
-    updateBackTrailButton();
+    updateHistoryNavButtons();
     runTranslation(text);
   }
 
@@ -3810,8 +4168,6 @@
     if (cardEl) {
       cardEl.classList.remove('visible', 'is-open', 'is-loading');
     }
-    wordTrail = [];
-    updateBackTrailButton();
     stopAudio();
   }
 
@@ -3922,13 +4278,32 @@
     if (
       cardEl &&
       cardEl.classList.contains('visible') &&
-      wordTrail.length > 0 &&
       e.altKey &&
-      e.key === 'ArrowLeft'
+      !e.metaKey &&
+      !e.ctrlKey &&
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
     ) {
-      e.preventDefault();
-      stepBackWordTrail();
-      return;
+      const target = e.target;
+      const isEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+      if (!isEditable) {
+        const meta = getLookupHistoryApi().getLookupHistoryMeta(lookupHistoryState);
+        if (e.key === 'ArrowLeft' && meta.canBack) {
+          e.preventDefault();
+          navigateLookupHistory(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight' && meta.canForward) {
+          e.preventDefault();
+          navigateLookupHistory(1);
+          return;
+        }
+      }
     }
     if (
       cardEl &&
